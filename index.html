@@ -7,6 +7,8 @@
 
     <link rel="stylesheet" href="lib/bootstrap.min.css">
     <link rel="stylesheet" href="css/styles.css">
+    <link rel="manifest" href="/manifest.webmanifest">
+        <meta name="theme-color" content="#111111">
 </head>
 <body class="bg-light">
     <div class="app-container">
@@ -311,5 +313,10 @@
             data-bs-toggle="modal" data-bs-target="#tipsModal" title="Hướng dẫn & Mẹo sử dụng từng khu vực">
         <span style="font-size: 1.25rem;">💡</span>
     </button>
+
+    <script type="module">
+  import { initPWAInstall } from '/pwa-install.js';
+  initPWAInstall({ appName: 'Hồ sơ ĐATN' });
+    </script>
 </body>
 </html>
