@@ -1,7 +1,7 @@
 {
-  "name": "Tên đầy đủ của web app",
-  "short_name": "Web app",
-  "description": "Mô tả ngắn về web app của bạn",
+  "name": "Hồ sơ chấm Đồ án Tốt nghiệp",
+  "short_name": "Hồ sơ ĐATN",
+  "description": "Tool Hỗ trợ sắp xếp, tạo Hồ sơ Hội đồng, Phản biện, Bảng ghi đỉ đúng chuẩn DTU",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
