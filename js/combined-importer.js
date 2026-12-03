@@ -990,8 +990,8 @@ export function initCombinedImportWorkflow() {
         if (!result.ok) {
             clearRenderedWorkspace();
             const failTitle = result.hasMasterList
-                ? `⛔ TẠM CHẶN RENDER HỘI ĐỒNG: Phát hiện ${result.blockingErrors.length} lỗi đối soát Giảng viên (so với Danh sách GV) hoặc Sinh viên (so với DANH_SACH_SV_TOAN_TRUONG.xlsx):`
-                : `⛔ TẠM CHẶN RENDER HỘI ĐỒNG: Phát hiện ${result.blockingErrors.length} lỗi đối soát Sinh viên (so với DANH_SACH_SV_TOAN_TRUONG.xlsx) hoặc thiếu ký hiệu phân biệt tên Giảng viên:`;
+                ? `⛔ TẠM CHẶN RENDER HỘI ĐỒNG: Phát hiện ${result.blockingErrors.length} lỗi đối soát Giảng viên (so với Danh sách GV) hoặc Sinh viên (so với Danh sách SV tham dự Tốt nghiệp):`
+                : `⛔ TẠM CHẶN RENDER HỘI ĐỒNG: Phát hiện ${result.blockingErrors.length} lỗi đối soát Sinh viên (Mã hoặc Tên Sinh viên không có trong Danh sách tham dự Tốt nghiệp) hoặc thiếu ký hiệu phân biệt tên Giảng viên:`;
 
             showStatusAlert('danger', failTitle, result.blockingErrors);
             return;
