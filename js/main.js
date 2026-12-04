@@ -1994,8 +1994,8 @@ document.addEventListener("DOMContentLoaded", async () => {
 
                 if (!tplBuffer) {
                     // Fallback: tải trực tiếp file mẫu gốc từ thư mục templates/ nếu biến bộ nhớ chưa lộ ra scope
-                    const res = await fetch('templates/Phieu_GVHD.docx');
-                    if (!res.ok) throw new Error('Không tìm thấy file mẫu templates/Phieu_GVHD.docx');
+                    const res = await fetch('templates/2_Phieu_GVHD.docx');
+                    if (!res.ok) throw new Error('Không tìm thấy file mẫu templates/2_Phieu_GVHD.docx');
                     var arrayBuffer = await res.arrayBuffer();
                 } else {
                     var arrayBuffer = tplBuffer;
