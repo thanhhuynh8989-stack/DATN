@@ -1957,7 +1957,41 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     initKhoaNganhDropdowns();
     initGlobalSortables();
-// Kích hoạt bảng tùy chọn & luồng nạp 2 file (Danh sách GV + Phân công tổng hợp)
+    // Kích hoạt bảng tùy chọn & luồng nạp 2 file (Danh sách GV + Phân công tổng hợp)
     initCombinedImportWorkflow();
     bindEvents();
+
+    // Tích hợp module xuất DS SV theo GVHD & Phiếu GVHD (độc lập, không ảnh hưởng code cũ)
+    if (window.GvhdExportModule) {
+        window.GvhdExportModule.init({
+            masterFilePath: 'sample_files/DANH_SACH_SV_TOAN_TRUONG.xlsx',
+            getUploadedStudents: () => {
+                if (typeof allStudents !== 'undefined' && Array.isArray(allStudents)) return allStudents;
+                if (typeof state !== 'undefined' && Array.isArray(state.students)) return state.students;
+                if (typeof studentsData !== 'undefined' && Array.isArray(studentsData)) return studentsData;
+                return [];
+            },
+            getSelectedKhoa: () => {
+                const el = document.getElementById('khoaSelect') || document.getElementById('selectKhoa');
+                return el ? el.value : '';
+            },
+            normalizeLecturerName: (name) => {
+                if (typeof normalizeLecturerKey === 'function') return normalizeLecturerKey(name);
+                if (typeof normalizeName === 'function') return normalizeName(name);
+                return String(name || '')
+                    .normalize('NFC')
+                    .replace(/^(gs\.?\s*ts\.?|pgs\.?\s*ts\.?|ts\.?|ths\.?|ks\.?|cn\.?|gv\.?)\s+/i, '')
+                    .replace(/\s+/g, ' ')
+                    .trim()
+                    .toLowerCase();
+            },
+            generatePhieuGvhdBlob: async (sv, meta) => {
+                if (typeof createPhieuGvhdBlob === 'function') {
+                    return await createPhieuGvhdBlob(sv, meta);
+                }
+                throw new Error('Chưa ánh xạ đúng tên hàm xuất Phieu_GVHD.docx trong main.js');
+            },
+            getSessionMeta: () => (typeof getGeneralInfo === 'function' ? getGeneralInfo() : {})
+        });
+    }
 });
