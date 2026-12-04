@@ -1986,10 +1986,61 @@ document.addEventListener("DOMContentLoaded", async () => {
                     .toLowerCase();
             },
             generatePhieuGvhdBlob: async (sv, meta) => {
-                if (typeof createPhieuGvhdBlob === 'function') {
-                    return await createPhieuGvhdBlob(sv, meta);
+                // 1. Lấy buffer mẫu Phiếu GVHD đã nạp sẵn từ templates.js / state
+                const tplBuffer =
+                    (typeof customScoringTemplates !== 'undefined' && customScoringTemplates.phieuGVHD) ||
+                    (typeof loadedTemplates !== 'undefined' && loadedTemplates.phieuGVHD) ||
+                    (window.appTemplates && window.appTemplates.phieuGVHD);
+
+                if (!tplBuffer) {
+                    // Fallback: tải trực tiếp file mẫu gốc từ thư mục templates/ nếu biến bộ nhớ chưa lộ ra scope
+                    const res = await fetch('templates/Phieu_GVHD.docx');
+                    if (!res.ok) throw new Error('Không tìm thấy file mẫu templates/Phieu_GVHD.docx');
+                    var arrayBuffer = await res.arrayBuffer();
+                } else {
+                    var arrayBuffer = tplBuffer;
                 }
-                throw new Error('Chưa ánh xạ đúng tên hàm xuất Phieu_GVHD.docx trong main.js');
+
+                // 2. Nạp vào PizZip & Docxtemplater (đã có sẵn trên trang)
+                const zip = new PizZip(arrayBuffer);
+                const doc = new window.docxtemplater(zip, {
+                    paragraphLoop: true,
+                    linebreaks: true,
+                    delimiters: { start: '{{', end: '}}' }
+                });
+
+                // 3. Điền đầy đủ các thẻ biến (placeholder) của sinh viên & đợt bảo vệ
+                const khoaVal = meta.khoa || document.getElementById('khoaSelect')?.value || sv.khoa || '';
+                const dotVal = meta.dot || document.getElementById('dotInput')?.value || '';
+                const namVal = meta.nam || document.getElementById('namInput')?.value || '';
+                const soQdVal = meta.soQD || document.getElementById('soQdInput')?.value || '';
+                const ngayKyVal = meta.ngayKy || document.getElementById('ngayKyInput')?.value || '';
+
+                doc.render({
+                    KHOA: khoaVal,
+                    NGÀNH: sv.nganh || '',
+                    ĐỢT: dotVal,
+                    NĂM: namVal,
+                    SỐ_QĐ: soQdVal,
+                    NGÀY_KÝ: ngayKyVal,
+                    HỌ_VÀ_TÊN: sv.hoTen || '',
+                    MÃ_SỐ_SV: sv.mssv || '',
+                    MSSV: sv.mssv || '',
+                    LỚP: sv.lop || '',
+                    TÊN_ĐỀ_TÀI_ĐỒ_ÁN_TỐT_NGHIỆP: sv.deTai || '',
+                    TÊN_ĐỀ_TÀI: sv.deTai || '',
+                    GVHD: sv.gvhd || '',
+                    GIẢNG_VIÊN_HƯỚNG_DẪN: sv.gvhd || '',
+                    HỘI_ĐỒNG: sv.hoiDong || '',
+                    NGÀY_BẢO_VỆ: sv.ngayBaoVe || '',
+                    PHÒNG: sv.phong || '',
+                    CƠ_SỞ: sv.coSo || ''
+                });
+
+                return doc.getZip().generate({
+                    type: 'blob',
+                    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+                });
             },
             getSessionMeta: () => (typeof getGeneralInfo === 'function' ? getGeneralInfo() : {})
         });
