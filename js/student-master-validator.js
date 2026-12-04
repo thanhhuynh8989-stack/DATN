@@ -8,7 +8,11 @@ export function normalizeStudentNameKey(rawName) {
         .normalize('NFC')
         .replace(/\s+/g, ' ')
         .trim()
-        .toLowerCase();
+        .toLowerCase()
+        // Quy đồng kiểu bỏ dấu cũ (trên a, e, y) về kiểu mới (trên o, u)
+        .replace(/oà/g, 'òa').replace(/oá/g, 'óa').replace(/oả/g, 'ỏa').replace(/oã/g, 'õa').replace(/oạ/g, 'ọa')
+        .replace(/oè/g, 'òe').replace(/oé/g, 'óe').replace(/oẻ/g, 'ỏe').replace(/oẽ/g, 'õe').replace(/oẹ/g, 'ọe')
+        .replace(/uỳ/g, 'ùy').replace(/uý/g, 'úy').replace(/uỷ/g, 'ủy').replace(/uỹ/g, 'ũy').replace(/uỵ/g, 'ụy');
 }
 
 function normalizeHeader(val) {
