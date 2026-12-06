@@ -2095,6 +2095,7 @@ document.addEventListener("DOMContentLoaded", async () => {
                 const namVal = meta.nam || document.getElementById('namInput')?.value || '';
                 const soQdVal = meta.soQD || document.getElementById('soQdInput')?.value || '';
                 const ngayKyVal = meta.ngayKy || document.getElementById('ngayKyInput')?.value || '';
+                const gvpbVal = sv.gvpb || '';
 
                 doc.render({
                     KHOA: khoaVal,
@@ -2111,9 +2112,11 @@ document.addEventListener("DOMContentLoaded", async () => {
                     TÊN_ĐỀ_TÀI: sv.deTai || '',
                     GVHD: sv.gvhd || '',
                     GIẢNG_VIÊN_HƯỚNG_DẪN: sv.gvhd || '',
-                    // Truyền đồng thời cả 2 thẻ biến GVPB theo cấu hình mẫu
-                    GVPB: sv.gvpb || '',
-                    GIẢNG_VIÊN_PHẢN_BIỆN: sv.gvpb || '',
+                    // Truyền đồng thời tất cả các biến thể placeholder của GVPB
+                    GVPB: gvpbVal,
+                    GIẢNG_VIÊN_PHẢN_BIỆN: gvpbVal,
+                    Phản_biện: gvpbVal,
+                    PHẢN_BIỆN: gvpbVal,
                     HỘI_ĐỒNG: sv.hoiDong || '',
                     NGÀY_BẢO_VỆ: sv.ngayBaoVe || '',
                     PHÒNG: sv.phong || '',
