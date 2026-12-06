@@ -253,7 +253,7 @@
                     deTai, gvhd,
                     gvpb: gvpbName,
                     hoiDong: soHd, ngayBaoVe: ngayBv, phong, coSo,
-                    isConflict: gvpbName && gvhd && (config.normalizeLecturerName(gvpbName) === config.normalizeLecturerName(gvhd))
+                    isConflict: Boolean(gvpbName && gvhd && (defaultNormalizeLecturer(gvpbName) === defaultNormalizeLecturer(gvhd)))
                 });
             });
         });
@@ -345,7 +345,7 @@
                 continue;
             }
 
-            if (config.normalizeStudentNameKey(hoTen) !== config.normalizeStudentNameKey(masterSv.hoTen)) {
+            if (defaultNormalizeStudentName(hoTen) !== defaultNormalizeStudentName(masterSv.hoTen)) {
                 errors.push(`Dòng ${lineNum} (MSSV ${mssv}): Sai Họ tên — File ghi <strong>"${hoTen}"</strong> ≠ DS toàn trường ghi <strong>"${masterSv.hoTen}"</strong>.`);
                 continue;
             }
@@ -358,7 +358,7 @@
             validList.push({
                 mssv, hoTen: masterSv.hoTen, lop, nganh: masterSv.nganh, deTai, gvhd, gvpb,
                 hoiDong: upSv.hoiDong || '', ngayBaoVe: upSv.ngayBaoVe || '', phong: upSv.phong || '', coSo: upSv.coSo || '',
-                isConflict: gvhd && (config.normalizeLecturerName(gvpb) === config.normalizeLecturerName(gvhd))
+                isConflict: Boolean(gvhd && (defaultNormalizeLecturer(gvpb) === defaultNormalizeLecturer(gvhd)))
             });
         }
 
@@ -676,12 +676,20 @@
                     : list;
                 const workingList = filteredByKhoa.length > 0 ? filteredByKhoa : list;
 
-                // Đổ danh sách Ngành / Mã lớp vào dropdown lọc
+                // Đổ danh sách Ngành / Mã lớp & gom nhóm Giảng viên gợi ý (đã chuẩn hóa học vị)
                 const majorSet = new Set();
-                const lecturerSet = new Set();
+                const lecturerMap = new Map();
                 workingList.forEach(sv => {
                     if (sv.nganh) majorSet.add(sv.nganh);
-                    if (sv.gvhd) lecturerSet.add(sv.gvhd);
+                    if (sv.gvhd) {
+                        const lKey = defaultNormalizeLecturer(sv.gvhd);
+                        const lDisp = formatLecturerDisplayName(sv.gvhd);
+                        if (!lecturerMap.has(lKey)) {
+                            lecturerMap.set(lKey, lDisp);
+                        } else if (!/^(GS|PGS|TS|ThS)\./.test(lecturerMap.get(lKey)) && /^(GS|PGS|TS|ThS)\./.test(lDisp)) {
+                            lecturerMap.set(lKey, lDisp);
+                        }
+                    }
                 });
 
                 const nganhSelect = document.getElementById('filterMasterNganhSelect');
@@ -693,9 +701,10 @@
                     }).join('');
                 if (Array.from(majorSet).includes(prevNganh)) nganhSelect.value = prevNganh;
 
-                // Gợi ý danh sách giảng viên có sẵn trong datalist để GVPB chọn nhanh 1 click
+                // Gợi ý danh sách giảng viên đã gom nhóm & sắp xếp theo Tên tiếng Việt
                 const dl = document.getElementById('datalistAllLecturers');
-                dl.innerHTML = Array.from(lecturerSet).sort((a, b) => a.localeCompare(b, 'vi'))
+                dl.innerHTML = Array.from(lecturerMap.values())
+                    .sort(compareVietnameseLecturers)
                     .map(gv => `<option value="${gv}">`).join('');
 
                 currentGroupedData = [{
@@ -754,7 +763,7 @@
             const nganhVal = document.getElementById('filterMasterNganhSelect').value;
             const kw = normalizeHeader(document.getElementById('searchMasterSvInput').value);
             const selfGvpbRaw = document.getElementById('inputSelfGvpbName').value.trim();
-            const selfGvpbNorm = selfGvpbRaw ? config.normalizeLecturerName(selfGvpbRaw) : '';
+            const selfGvpbNorm = selfGvpbRaw ? defaultNormalizeLecturer(selfGvpbRaw) : '';
 
             const pool = currentGroupedData[0]?.students || [];
             const filtered = pool.filter(sv => {
@@ -771,12 +780,12 @@
             }).map(sv => ({
                 ...sv,
                 gvpb: selfGvpbRaw,
-                isConflict: Boolean(selfGvpbNorm && sv.gvhd && config.normalizeLecturerName(sv.gvhd) === selfGvpbNorm)
+                isConflict: Boolean(selfGvpbNorm && sv.gvhd && defaultNormalizeLecturer(sv.gvhd) === selfGvpbNorm)
             }));
 
             return filtered.length > 0 ? [{
                 key: '__MASTER_POOL__',
-                displayName: selfGvpbRaw ? `GVPB: ${selfGvpbRaw}` : 'Danh sách SV (Nhập tên GVPB ở ô số 1 phía trên)',
+                displayName: selfGvpbRaw ? `GVPB: ${formatLecturerDisplayName(selfGvpbRaw)}` : 'Danh sách SV (Nhập tên GVPB ở ô số 1 phía trên)',
                 hasGvpb: true,
                 students: filtered
             }] : [];
