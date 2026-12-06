@@ -2071,7 +2071,6 @@ document.addEventListener("DOMContentLoaded", async () => {
                     .toLowerCase();
             },
             generatePhieuGvpbBlob: async (sv, meta) => {
-                // 1. Lấy mẫu tùy chỉnh phieuGVPB nếu người dùng đã upload, ngược lại tải templates/3_Phieu_GVPB.docx
                 let arrayBuffer =
                     (typeof customScoringTemplates !== 'undefined' && customScoringTemplates.phieuGVPB) ||
                     (typeof loadedTemplates !== 'undefined' && loadedTemplates.phieuGVPB) ||
@@ -2131,4 +2130,67 @@ document.addEventListener("DOMContentLoaded", async () => {
             getSessionMeta: () => (typeof getGeneralInfo === 'function' ? getGeneralInfo() : {})
         });
     }
+
+    function organizeBottomActionBar() {
+        const sampleBtn = Array.from(document.querySelectorAll('button')).find(
+            b => /Nhập điểm chấm|Xuất DS Hội đồng/i.test(b.textContent || '')
+        );
+        if (!sampleBtn) return;
+
+        const actionBar = sampleBtn.parentElement;
+        if (!actionBar || actionBar.dataset.organized === '1') return;
+        actionBar.dataset.organized = '1';
+
+        actionBar.className = 'd-flex flex-wrap justify-content-center align-items-center gap-2 py-2 px-3 bg-white border-top shadow-sm';
+        actionBar.style.paddingRight = '72px';
+
+        const dropupWrap = document.createElement('div');
+        dropupWrap.className = 'btn-group dropup';
+        dropupWrap.innerHTML = `
+            <button type="button" class="btn btn-primary btn-sm fw-bold dropdown-toggle px-3 shadow-sm"
+                    data-bs-toggle="dropdown" aria-expanded="false">
+                📥 Xuất Hồ sơ &amp; Thống kê
+            </button>
+            <ul class="dropdown-menu dropdown-menu-end shadow-lg border-0 py-2" style="min-width: 270px; z-index: 1060;">
+                <li><h6 class="dropdown-header text-primary fw-bold">📁 HỒ SƠ HỘI ĐỒNG &amp; PHẢN BIỆN</h6></li>
+                <li id="menu-slot-hd"></li>
+                <li><hr class="dropdown-divider"></li>
+                <li><h6 class="dropdown-header text-success fw-bold">🧑‍🏫 PHIẾU CHẤM THEO GIẢNG VIÊN</h6></li>
+                <li id="menu-slot-gv"></li>
+                <li><hr class="dropdown-divider"></li>
+                <li><h6 class="dropdown-header text-danger fw-bold">📊 BẢNG ĐIỂM, THỐNG KÊ &amp; THANH TOÁN</h6></li>
+                <li id="menu-slot-summary"></li>
+            </ul>
+        `;
+
+        const allBtns = Array.from(actionBar.querySelectorAll('button'));
+        const slotHd = dropupWrap.querySelector('#menu-slot-hd');
+        const slotGv = dropupWrap.querySelector('#menu-slot-gv');
+        const slotSummary = dropupWrap.querySelector('#menu-slot-summary');
+
+        allBtns.forEach(btn => {
+            const text = (btn.textContent || '').trim();
+
+            if (/Mẫu Phiếu chấm|Nhập điểm chấm/i.test(text)) {
+                btn.classList.add('btn-sm', 'fw-bold', 'shadow-sm');
+                return;
+            }
+
+            btn.className = 'dropdown-item d-flex align-items-center gap-2 py-2 fw-semibold small';
+            btn.style.cursor = 'pointer';
+
+            if (/Xuất DS Phản biện|Xuất DS Hội đồng|Xuất Hồ sơ HĐ/i.test(text)) {
+                slotHd.appendChild(btn);
+            } else if (/Phiếu GVHD|Phiếu GVPB/i.test(text)) {
+                slotGv.appendChild(btn);
+            } else if (/Xuất Bảng điểm|Thống kê GV|Xuất Bảng Thanh Toán/i.test(text)) {
+                slotSummary.appendChild(btn);
+            }
+        });
+
+        actionBar.appendChild(dropupWrap);
+    }
+
+    // Gọi chạy hàm gom nhóm thanh tác vụ sau khi các module đã gắn nút xong
+    setTimeout(organizeBottomActionBar, 150);
 });
