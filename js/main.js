@@ -2045,4 +2045,87 @@ document.addEventListener("DOMContentLoaded", async () => {
             getSessionMeta: () => (typeof getGeneralInfo === 'function' ? getGeneralInfo() : {})
         });
     }
+
+    // Tích hợp module xuất DS SV theo GVPB & Phiếu Phản biện (3_Phieu_GVPB.docx)
+    if (window.GvpbExportModule) {
+        window.GvpbExportModule.init({
+            masterFilePath: 'sample_files/DANH_SACH_SV_TOAN_TRUONG.xlsx',
+            getUploadedStudents: () => {
+                if (typeof allStudents !== 'undefined' && Array.isArray(allStudents)) return allStudents;
+                if (typeof state !== 'undefined' && Array.isArray(state.students)) return state.students;
+                if (typeof studentsData !== 'undefined' && Array.isArray(studentsData)) return studentsData;
+                return [];
+            },
+            getSelectedKhoa: () => {
+                const el = document.getElementById('khoaSelect') || document.getElementById('selectKhoa');
+                return el ? el.value : '';
+            },
+            normalizeLecturerName: (name) => {
+                if (typeof normalizeLecturerKey === 'function') return normalizeLecturerKey(name);
+                if (typeof normalizeName === 'function') return normalizeName(name);
+                return String(name || '')
+                    .normalize('NFC')
+                    .replace(/^(gs\.?\s*ts\.?|pgs\.?\s*ts\.?|ts\.?|ths\.?|ks\.?|cn\.?|gv\.?)\s+/i, '')
+                    .replace(/\s+/g, ' ')
+                    .trim()
+                    .toLowerCase();
+            },
+            generatePhieuGvpbBlob: async (sv, meta) => {
+                // 1. Lấy mẫu tùy chỉnh phieuGVPB nếu người dùng đã upload, ngược lại tải templates/3_Phieu_GVPB.docx
+                let arrayBuffer =
+                    (typeof customScoringTemplates !== 'undefined' && customScoringTemplates.phieuGVPB) ||
+                    (typeof loadedTemplates !== 'undefined' && loadedTemplates.phieuGVPB) ||
+                    (window.appTemplates && window.appTemplates.phieuGVPB);
+
+                if (!arrayBuffer) {
+                    const res = await fetch('templates/3_Phieu_GVPB.docx');
+                    if (!res.ok) throw new Error('Không tìm thấy file mẫu templates/3_Phieu_GVPB.docx');
+                    arrayBuffer = await res.arrayBuffer();
+                }
+
+                const zip = new PizZip(arrayBuffer);
+                const doc = new window.docxtemplater(zip, {
+                    paragraphLoop: true,
+                    linebreaks: true,
+                    delimiters: { start: '{{', end: '}}' }
+                });
+
+                const khoaVal = meta.khoa || document.getElementById('khoaSelect')?.value || sv.khoa || '';
+                const dotVal = meta.dot || document.getElementById('dotInput')?.value || '';
+                const namVal = meta.nam || document.getElementById('namInput')?.value || '';
+                const soQdVal = meta.soQD || document.getElementById('soQdInput')?.value || '';
+                const ngayKyVal = meta.ngayKy || document.getElementById('ngayKyInput')?.value || '';
+
+                doc.render({
+                    KHOA: khoaVal,
+                    NGÀNH: sv.nganh || '',
+                    ĐỢT: dotVal,
+                    NĂM: namVal,
+                    SỐ_QĐ: soQdVal,
+                    NGÀY_KÝ: ngayKyVal,
+                    HỌ_VÀ_TÊN: sv.hoTen || '',
+                    MÃ_SỐ_SV: sv.mssv || '',
+                    MSSV: sv.mssv || '',
+                    LỚP: sv.lop || '',
+                    TÊN_ĐỀ_TÀI_ĐỒ_ÁN_TỐT_NGHIỆP: sv.deTai || '',
+                    TÊN_ĐỀ_TÀI: sv.deTai || '',
+                    GVHD: sv.gvhd || '',
+                    GIẢNG_VIÊN_HƯỚNG_DẪN: sv.gvhd || '',
+                    // Truyền đồng thời cả 2 thẻ biến GVPB theo cấu hình mẫu
+                    GVPB: sv.gvpb || '',
+                    GIẢNG_VIÊN_PHẢN_BIỆN: sv.gvpb || '',
+                    HỘI_ĐỒNG: sv.hoiDong || '',
+                    NGÀY_BẢO_VỆ: sv.ngayBaoVe || '',
+                    PHÒNG: sv.phong || '',
+                    CƠ_SỞ: sv.coSo || ''
+                });
+
+                return doc.getZip().generate({
+                    type: 'blob',
+                    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+                });
+            },
+            getSessionMeta: () => (typeof getGeneralInfo === 'function' ? getGeneralInfo() : {})
+        });
+    }
 });
