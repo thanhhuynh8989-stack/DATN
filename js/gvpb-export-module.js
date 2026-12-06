@@ -30,12 +30,71 @@
     let selectedMssvSet = new Set();
 
     function defaultNormalizeLecturer(name) {
-        return String(name || '')
+        let s = String(name || '')
             .normalize('NFC')
-            .replace(/^(gs\.?\s*ts\.?|pgs\.?\s*ts\.?|ts\.?|ths\.?|ks\.?|cn\.?|gv\.?)\s+/i, '')
             .replace(/\s+/g, ' ')
             .trim()
-            .toLowerCase();
+            .toLowerCase()
+            .replace(/oà/g, 'òa').replace(/oá/g, 'óa').replace(/oả/g, 'ỏa').replace(/oã/g, 'õa').replace(/oạ/g, 'ọa')
+            .replace(/uỳ/g, 'ùy').replace(/uý/g, 'úy').replace(/uỷ/g, 'ủy').replace(/uỹ/g, 'ũy').replace(/uỵ/g, 'ụy');
+
+        // Xóa lặp toàn bộ tiền tố học hàm/học vị (kể cả viết dính "ts.nguyễn" hay sai dấu "th.s")
+        const titleRegex = /^(giáo\s*sư|phó\s*giáo\s*sư|tiến\s*sĩ|thạc\s*sĩ|g\.?s|p\.?g\.?s|t\.?s|th\.?s|n\.?c\.?s|b\.?s|c\.?k\.?i{1,2}|k\.?s|c\.?n|g\.?v)[\s.\-\/]+/i;
+        while (titleRegex.test(s)) {
+            s = s.replace(titleRegex, '').trim();
+        }
+
+        return s.replace(/\s*\(\s*/g, ' (').replace(/\s*\)\s*/g, ')').trim();
+    }
+
+    function formatLecturerDisplayName(rawName) {
+        let s = String(rawName || '').normalize('NFC').replace(/\s+/g, ' ').trim();
+        if (!s) return '';
+
+        const lettersOnly = s.replace(/[^a-zA-ZÀ-ỹ]/g, '');
+        if (lettersOnly.length > 0 && lettersOnly === lettersOnly.toUpperCase()) {
+            s = s.toLowerCase().replace(/(^|\s|\.)([a-zà-ỹ])/g, (_, sep, ch) => sep + ch.toUpperCase());
+            s = s.replace(/\bGs\b/g, 'GS')
+                 .replace(/\bPgs\b/g, 'PGS')
+                 .replace(/\bTs\b/g, 'TS')
+                 .replace(/\bThs\b/g, 'ThS')
+                 .replace(/\bNcs\b/g, 'NCS')
+                 .replace(/\bKs\b/g, 'KS')
+                 .replace(/\bCn\b/g, 'CN')
+                 .replace(/\(([a-z])\)/gi, (_, c) => `(${c.toUpperCase()})`);
+        }
+        s = s.replace(/^(GS|PGS|TS|ThS|NCS|KS|CN)\.?\s*/i, (_, prefix) => {
+            const pMap = { gs: 'GS', pgs: 'PGS', ts: 'TS', ths: 'ThS', ncs: 'NCS', ks: 'KS', cn: 'CN' };
+            return (pMap[prefix.toLowerCase()] || prefix) + '. ';
+        });
+        return s.replace(/\s+/g, ' ').trim();
+    }
+
+    function compareVietnameseLecturers(nameA, nameB) {
+        const parseParts = (raw) => {
+            let clean = defaultNormalizeLecturer(raw);
+            const suffixMatch = clean.match(/\([^)]*\)/g);
+            const suffix = suffixMatch ? suffixMatch.join(' ') : '';
+            clean = clean.replace(/\([^)]*\)/g, '').replace(/\s+/g, ' ').trim();
+
+            const parts = clean.split(' ').filter(Boolean);
+            return {
+                givenName: parts.length > 0 ? parts[parts.length - 1] : '',
+                familyMiddle: parts.length > 1 ? parts.slice(0, -1).join(' ') : '',
+                suffix
+            };
+        };
+
+        const a = parseParts(nameA);
+        const b = parseParts(nameB);
+
+        const cmpGiven = a.givenName.localeCompare(b.givenName, 'vi');
+        if (cmpGiven !== 0) return cmpGiven;
+
+        const cmpFamily = a.familyMiddle.localeCompare(b.familyMiddle, 'vi');
+        if (cmpFamily !== 0) return cmpFamily;
+
+        return a.suffix.localeCompare(b.suffix, 'vi');
     }
 
     function defaultNormalizeStudentName(rawName) {
@@ -312,16 +371,24 @@
         const map = new Map();
         students.forEach(sv => {
             const rawGvpb = (sv.gvpb || '').trim();
-            const key = rawGvpb ? config.normalizeLecturerName(rawGvpb) : '__NO_GVPB__';
-            const displayName = rawGvpb || 'Chưa gán GVPB';
+            const key = rawGvpb ? defaultNormalizeLecturer(rawGvpb) : '__NO_GVPB__';
+            const displayName = rawGvpb ? formatLecturerDisplayName(rawGvpb) : '⚠️ Chưa gán GVPB';
 
             if (!map.has(key)) {
                 map.set(key, { key, displayName, hasGvpb: Boolean(rawGvpb), students: [] });
+            } else if (rawGvpb) {
+                const existing = map.get(key);
+                if (!/^(GS|PGS|TS|ThS)\./.test(existing.displayName) && /^(GS|PGS|TS|ThS)\./.test(displayName)) {
+                    existing.displayName = displayName;
+                }
             }
             map.get(key).students.push(sv);
         });
 
-        return Array.from(map.values()).sort((a, b) => a.displayName.localeCompare(b.displayName, 'vi'));
+        return Array.from(map.values()).sort((a, b) => {
+            if (a.hasGvpb !== b.hasGvpb) return a.hasGvpb ? -1 : 1;
+            return compareVietnameseLecturers(a.displayName, b.displayName);
+        });
     }
 
     // =========================================================================
