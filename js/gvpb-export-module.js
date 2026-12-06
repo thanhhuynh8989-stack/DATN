@@ -1,9 +1,9 @@
 /**
- * MODULE ĐỘC LẬP: XUẤT DS SINH VIÊN THEO GVPB & XUẤT HÀNG LOẠT PHIẾU GVPB (3_Phieu_GVPB.docx)
- * - Đặt cạnh nút "DS SV & Phiếu GVHD", không ảnh hưởng state hay luồng xử lý hiện có.
- * - Hỗ trợ 2 nguồn: (1) Hội đồng hiện có (đã render/gán) | (2) Upload File Danh sách Phản biện.
- * - Có file Excel mẫu tải về, đối soát 100% Mã SV & Họ tên với DANH_SACH_SV_TOAN_TRUONG.xlsx.
- * - Lọc theo GVPB, tick từng SV / chọn cả nhóm / chọn tất cả và nén chung vào 1 file .ZIP.
+ * MODULE ĐỘC LẬP: XUẤT DS SINH VIÊN THEO GVPB & XUẤT PHIẾU PHẢN BIỆN (3_Phieu_GVPB.docx)
+ * Hỗ trợ 3 nguồn linh hoạt:
+ *  1. Hội đồng hiện có (tự kích hoạt nếu đã xếp HĐ)
+ *  2. Chọn trực tiếp từ DANH_SACH_SV_TOAN_TRUONG lọc theo Khoa / Ngành / Lớp (tự kích hoạt khi chưa có HĐ, GVPB không cần file)
+ *  3. Tải lên File Excel Danh sách Phản biện (có file mẫu & đối soát 100% với DS toàn trường)
  */
 (function (global) {
     'use strict';
@@ -13,16 +13,18 @@
     let config = {
         masterFilePath: DEFAULT_MASTER_PATH,
         getUploadedStudents: () => [],
-        getHoidongStudentsWithGvpb: null, // Hàm tùy chọn từ main.js; nếu null sẽ tự quét DOM .box-hoidong
+        getHoidongStudentsWithGvpb: null,
         getSelectedKhoa: () => '',
+        getNganhCatalog: () => [], // Tùy chọn: danh mục ngành để map mã lớp -> tên ngành
         normalizeLecturerName: (name) => defaultNormalizeLecturer(name),
         normalizeStudentNameKey: (name) => defaultNormalizeStudentName(name),
         generatePhieuGvpbBlob: null,
         getSessionMeta: () => ({})
     };
 
+    let cachedMasterList = null;
     let cachedMasterMap = null;
-    let currentSourceMode = 'HOIDONG'; // 'HOIDONG' | 'UPLOAD_PB'
+    let currentSourceMode = 'MASTER_SELECT'; // 'HOIDONG' | 'MASTER_SELECT' | 'UPLOAD_PB'
     let uploadedPbStudents = [];
     let currentGroupedData = [];
     let selectedMssvSet = new Set();
@@ -52,14 +54,25 @@
     }
 
     /**
-     * Nạp & cache DANH_SACH_SV_TOAN_TRUONG.xlsx (hỗ trợ cả cột HỌ VÀ TÊN merge 2 cột C & D)
+     * Trích xuất mã ngành từ mã lớp (VD: "K27CTP" -> "CTP", "K28XDD2" -> "XDD")
      */
-    async function getMasterSchoolStudentMap() {
-        if (cachedMasterMap) return cachedMasterMap;
+    function extractMajorCodeFromClass(lop) {
+        const clean = normalizeHeader(lop).replace(/^K\d{2}/, '');
+        const match = clean.match(/^[A-ZÀ-Ỹ]{2,6}/);
+        return match ? match[0] : clean;
+    }
+
+    /**
+     * Nạp & cache DANH_SACH_SV_TOAN_TRUONG.xlsx
+     */
+    async function loadMasterSchoolData() {
+        if (cachedMasterList && cachedMasterMap) {
+            return { list: cachedMasterList, map: cachedMasterMap };
+        }
 
         const res = await fetch(config.masterFilePath);
         if (!res.ok) {
-            throw new Error(`Không tìm thấy file đối soát gốc (${config.masterFilePath}).`);
+            throw new Error(`Không tìm thấy file dữ liệu gốc (${config.masterFilePath}).`);
         }
 
         const buf = await res.arrayBuffer();
@@ -68,7 +81,7 @@
         const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
 
         let headerRowIdx = -1;
-        let colMap = { mssv: -1, hoTen: -1, hoTenMerged: false, lop: -1, deTai: -1, gvhd: -1, khoa: -1 };
+        let colMap = { mssv: -1, hoTen: -1, hoTenMerged: false, lop: -1, deTai: -1, gvhd: -1, khoa: -1, nganh: -1 };
 
         for (let r = 0; r < Math.min(rows.length, 15); r++) {
             const row = rows[r].map(normalizeHeader);
@@ -85,6 +98,7 @@
                 colMap.deTai = row.findIndex(c => c.includes('ĐỀ TÀI'));
                 colMap.gvhd = row.findIndex(c => c.includes('GV HƯỚNG DẪN') || c === 'GVHD' || c.includes('GIẢNG VIÊN HƯỚNG DẪN'));
                 colMap.khoa = row.findIndex(c => c === 'KHOA');
+                colMap.nganh = row.findIndex(c => c === 'NGÀNH' || c.includes('CHUYÊN NGÀNH'));
                 break;
             }
         }
@@ -93,7 +107,9 @@
             throw new Error('Cấu trúc file DANH_SACH_SV_TOAN_TRUONG.xlsx không hợp lệ.');
         }
 
+        const list = [];
         const map = new Map();
+
         for (let r = headerRowIdx + 1; r < rows.length; r++) {
             const row = rows[r];
             const mssv = String(row[colMap.mssv] || '').trim();
@@ -102,23 +118,30 @@
             const hoDem = String(row[colMap.hoTen] || '').trim();
             const ten = colMap.hoTenMerged ? String(row[colMap.hoTen + 1] || '').trim() : '';
             const hoTen = `${hoDem} ${ten}`.replace(/\s+/g, ' ').trim();
+            const lop = colMap.lop !== -1 ? String(row[colMap.lop] || '').trim() : '';
+            const nganhRaw = colMap.nganh !== -1 ? String(row[colMap.nganh] || '').trim() : '';
+            const maNganh = nganhRaw || extractMajorCodeFromClass(lop);
 
-            map.set(mssv, {
+            const item = {
                 mssv,
                 hoTen,
-                lop: colMap.lop !== -1 ? String(row[colMap.lop] || '').trim() : '',
+                lop,
+                nganh: maNganh,
                 deTai: colMap.deTai !== -1 ? String(row[colMap.deTai] || '').trim() : '',
                 gvhd: colMap.gvhd !== -1 ? String(row[colMap.gvhd] || '').trim() : '',
                 khoa: colMap.khoa !== -1 ? String(row[colMap.khoa] || '').trim() : ''
-            });
+            };
+            list.push(item);
+            map.set(mssv, item);
         }
 
+        cachedMasterList = list;
         cachedMasterMap = map;
-        return map;
+        return { list, map };
     }
 
     /**
-     * Nguồn 1: Quét toàn bộ SV đã gán trong các Hội đồng hiện có (DOM .box-hoidong + làm giàu từ state/master)
+     * Nguồn 1: Quét SV đã gán trong các Hội đồng hiện có
      */
     async function extractStudentsFromExistingHoidongs() {
         if (typeof config.getHoidongStudentsWithGvpb === 'function') {
@@ -130,73 +153,47 @@
         const uploadedMap = new Map(uploadedPool.map(s => [String(s.mssv || s.maSV || '').trim(), s]));
         let masterMap = new Map();
         try {
-            masterMap = await getMasterSchoolStudentMap();
-        } catch (e) {
-            console.warn('[GVPB Export] Không tải được file toàn trường để làm giàu thông tin:', e);
-        }
+            const m = await loadMasterSchoolData();
+            masterMap = m.map;
+        } catch (e) { /* Bỏ qua nếu không tải được */ }
 
         const results = [];
-        const hdBoxes = document.querySelectorAll('.box-hoidong');
-
-        hdBoxes.forEach((box, idx) => {
-            // Lấy tên Hội đồng, Ngày, Phòng, Cơ sở
+        document.querySelectorAll('.box-hoidong').forEach((box, idx) => {
             const soHd = box.querySelector('input[data-field="soHD"], .hd-name, input')?.value?.trim() || `Hội đồng ${idx + 1}`;
             const ngayBv = box.querySelector('input[data-field="ngay"], input[type="date"]')?.value?.trim() || '';
             const phong = box.querySelector('input[data-field="phong"]')?.value?.trim() || '';
             const coSo = box.querySelector('select[data-field="coSo"], input[data-field="coSo"]')?.value?.trim() || '';
 
-            // Tìm Giảng viên Phản biện trong khung Hội đồng
             let gvpbName = '';
             const pbZone = box.querySelector('[data-role="phanbien"], .dropzone-pb, .slot-phanbien');
             if (pbZone) {
                 const card = pbZone.querySelector('.card-item');
                 if (card) {
                     gvpbName = (card.getAttribute('data-name') || card.querySelector('.fw-bold, strong')?.textContent || card.textContent || '')
-                        .replace(/\(Mã:.*?\)/gi, '')
-                        .replace(/✕/g, '')
-                        .trim();
-                }
-            } else {
-                // Fallback tìm theo nhãn "Phản biện:"
-                const labels = Array.from(box.querySelectorAll('div, span, label, strong'));
-                const pbLabel = labels.find(el => /phản biện\s*:/i.test(el.textContent));
-                if (pbLabel && pbLabel.parentElement) {
-                    const card = pbLabel.parentElement.querySelector('.card-item');
-                    if (card) {
-                        gvpbName = (card.getAttribute('data-name') || card.textContent || '')
-                            .replace(/\(Mã:.*?\)/gi, '').replace(/✕/g, '').trim();
-                    }
+                        .replace(/\(Mã:.*?\)/gi, '').replace(/✕/g, '').trim();
                 }
             }
 
-            // Quét các thẻ SV trong vùng Sinh viên bảo vệ của Hội đồng
-            const svCards = box.querySelectorAll('.dropzone-sv .card-item');
-            svCards.forEach(svEl => {
-                const rawText = svEl.textContent || '';
+            box.querySelectorAll('.dropzone-sv .card-item').forEach(svEl => {
                 const mssvAttr = svEl.getAttribute('data-id') || svEl.getAttribute('data-mssv') || '';
-                const mssvMatch = mssvAttr || (rawText.match(/\b\d{8,12}\b/) || [''])[0];
+                const mssvMatch = mssvAttr || ((svEl.textContent || '').match(/\b\d{8,12}\b/) || [''])[0];
                 const mssv = String(mssvMatch).trim();
                 if (!mssv) return;
 
                 const up = uploadedMap.get(mssv) || {};
                 const ms = masterMap.get(mssv) || {};
 
-                const hoTen = up.hoTen || up.hoTenSV || svEl.getAttribute('data-name') || ms.hoTen || '';
-                const lop = up.lop || svEl.getAttribute('data-lop') || ms.lop || '';
-                const deTai = up.deTai || up.tenDeTai || svEl.getAttribute('data-detai') || ms.deTai || '';
-                const gvhd = up.gvhd || svEl.getAttribute('data-gvhd') || ms.gvhd || '';
+                const hoTen = (up.hoTen || up.hoTenSV || svEl.getAttribute('data-name') || ms.hoTen || '').trim();
+                const lop = (up.lop || svEl.getAttribute('data-lop') || ms.lop || '').trim();
+                const deTai = (up.deTai || up.tenDeTai || svEl.getAttribute('data-detai') || ms.deTai || '').trim();
+                const gvhd = (up.gvhd || svEl.getAttribute('data-gvhd') || ms.gvhd || '').trim();
 
                 results.push({
-                    mssv,
-                    hoTen: hoTen.trim(),
-                    lop: lop.trim(),
-                    deTai: deTai.trim(),
-                    gvhd: gvhd.trim(),
+                    mssv, hoTen, lop,
+                    nganh: up.nganh || ms.nganh || '',
+                    deTai, gvhd,
                     gvpb: gvpbName,
-                    hoiDong: soHd,
-                    ngayBaoVe: ngayBv,
-                    phong,
-                    coSo,
+                    hoiDong: soHd, ngayBaoVe: ngayBv, phong, coSo,
                     isConflict: gvpbName && gvhd && (config.normalizeLecturerName(gvpbName) === config.normalizeLecturerName(gvhd))
                 });
             });
@@ -205,9 +202,6 @@
         return results;
     }
 
-    /**
-     * Tải file Excel mẫu Danh sách Phản biện
-     */
     function downloadSamplePhanBienTemplate() {
         const rows = [
             ['STT', 'MÃ SV', 'HỌ VÀ TÊN SINH VIÊN', 'LỚP', 'TÊN ĐỀ TÀI', 'GVHD', 'GVPB'],
@@ -221,11 +215,8 @@
         XLSX.writeFile(wb, 'File_Mau_Danh_Sach_Phan_Bien.xlsx');
     }
 
-    /**
-     * Đọc, kiểm tra cột bắt buộc & đối soát File Danh sách Phản biện với DANH_SACH_SV_TOAN_TRUONG.xlsx
-     */
     async function parseAndValidatePhanBienFile(file) {
-        const masterMap = await getMasterSchoolStudentMap();
+        const { map: masterMap } = await loadMasterSchoolData();
         const uploadedPool = config.getUploadedStudents() || [];
         const uploadedMap = new Map(uploadedPool.map(s => [String(s.mssv || s.maSV || '').trim(), s]));
 
@@ -255,16 +246,15 @@
             }
         }
 
-        // Kiểm tra 3 cột bắt buộc
         const missingCols = [];
         if (col.mssv === -1) missingCols.push('Mã SV');
         if (col.hoTen === -1) missingCols.push('Họ và tên Sinh viên');
-        if (col.gvpb === -1) missingCols.push('GVPB (Giảng viên phản biện)');
+        if (col.gvpb === -1) missingCols.push('GVPB');
 
         if (headerRowIdx === -1 || missingCols.length > 0) {
             return {
                 ok: false,
-                errors: [`File tải lên thiếu cột bắt buộc: <strong>${missingCols.join(', ')}</strong>. Vui lòng tải file mẫu chuẩn và kiểm tra lại!`]
+                errors: [`File tải lên thiếu cột bắt buộc: <strong>${missingCols.join(', ')}</strong>. Vui lòng tải file mẫu chuẩn!`]
             };
         }
 
@@ -279,71 +269,42 @@
             const hoTen = String(row[col.hoTen] || '').trim();
             const gvpb = String(row[col.gvpb] || '').trim();
 
-            // Bỏ qua dòng trống hoàn toàn
             if (!mssv && !hoTen && !gvpb) continue;
+            if (!mssv) { errors.push(`Dòng ${lineNum}: Thiếu <strong>Mã SV</strong>.`); continue; }
+            if (!hoTen) { errors.push(`Dòng ${lineNum} (MSSV ${mssv}): Thiếu <strong>Họ và tên Sinh viên</strong>.`); continue; }
+            if (!gvpb) { errors.push(`Dòng ${lineNum} (MSSV ${mssv}): Thiếu thông tin <strong>GVPB</strong>.`); continue; }
 
-            if (!mssv) {
-                errors.push(`Dòng ${lineNum}: Thiếu <strong>Mã SV</strong> (Họ tên: "${hoTen}").`);
-                continue;
-            }
-            if (!hoTen) {
-                errors.push(`Dòng ${lineNum} (MSSV ${mssv}): Thiếu <strong>Họ và tên Sinh viên</strong>.`);
-                continue;
-            }
-            if (!gvpb) {
-                errors.push(`Dòng ${lineNum} (MSSV ${mssv} - ${hoTen}): Thiếu thông tin <strong>GVPB</strong>.`);
-                continue;
-            }
-
-            // Kiểm tra trùng MSSV ngay trong file Phản biện
             if (seenMssv.has(mssv)) {
-                errors.push(`Dòng ${lineNum}: Trùng lặp Mã SV <strong>${mssv}</strong> (${hoTen}) với dòng ${seenMssv.get(mssv)}.`);
+                errors.push(`Dòng ${lineNum}: Trùng Mã SV <strong>${mssv}</strong> với dòng ${seenMssv.get(mssv)}.`);
                 continue;
             }
             seenMssv.set(mssv, lineNum);
 
-            // Đối soát 100% với DANH_SACH_SV_TOAN_TRUONG.xlsx
             const masterSv = masterMap.get(mssv);
             if (!masterSv) {
                 errors.push(`Dòng ${lineNum}: Mã SV <strong>"${mssv}"</strong> (${hoTen}) không tồn tại trong <code>DANH_SACH_SV_TOAN_TRUONG.xlsx</code>.`);
                 continue;
             }
 
-            const normInputName = config.normalizeStudentNameKey(hoTen);
-            const normMasterName = config.normalizeStudentNameKey(masterSv.hoTen);
-            if (normInputName !== normMasterName) {
-                errors.push(`Dòng ${lineNum} (MSSV ${mssv}): Sai Họ tên SV — File nạp vào ghi <strong>"${hoTen}"</strong> ≠ Danh sách toàn trường ghi <strong>"${masterSv.hoTen}"</strong>.`);
+            if (config.normalizeStudentNameKey(hoTen) !== config.normalizeStudentNameKey(masterSv.hoTen)) {
+                errors.push(`Dòng ${lineNum} (MSSV ${mssv}): Sai Họ tên — File ghi <strong>"${hoTen}"</strong> ≠ DS toàn trường ghi <strong>"${masterSv.hoTen}"</strong>.`);
                 continue;
             }
 
-            // Làm giàu thông tin Lớp, Tên đề tài, GVHD từ file đã upload hoặc file toàn trường nếu file PB để trống
             const upSv = uploadedMap.get(mssv) || {};
             const lop = (col.lop !== -1 ? String(row[col.lop] || '').trim() : '') || upSv.lop || masterSv.lop || '';
             const deTai = (col.deTai !== -1 ? String(row[col.deTai] || '').trim() : '') || upSv.deTai || upSv.tenDeTai || masterSv.deTai || '';
             const gvhd = (col.gvhd !== -1 ? String(row[col.gvhd] || '').trim() : '') || upSv.gvhd || masterSv.gvhd || '';
 
             validList.push({
-                mssv,
-                hoTen: masterSv.hoTen, // Dùng tên chuẩn hóa dấu thanh từ danh sách toàn trường
-                lop,
-                deTai,
-                gvhd,
-                gvpb,
-                hoiDong: upSv.hoiDong || '',
-                ngayBaoVe: upSv.ngayBaoVe || '',
-                phong: upSv.phong || '',
-                coSo: upSv.coSo || '',
+                mssv, hoTen: masterSv.hoTen, lop, nganh: masterSv.nganh, deTai, gvhd, gvpb,
+                hoiDong: upSv.hoiDong || '', ngayBaoVe: upSv.ngayBaoVe || '', phong: upSv.phong || '', coSo: upSv.coSo || '',
                 isConflict: gvhd && (config.normalizeLecturerName(gvpb) === config.normalizeLecturerName(gvhd))
             });
         }
 
-        if (errors.length > 0) {
-            return { ok: false, errors };
-        }
-        if (validList.length === 0) {
-            return { ok: false, errors: ['File Danh sách Phản biện không có dòng dữ liệu sinh viên hợp lệ nào!'] };
-        }
-
+        if (errors.length > 0) return { ok: false, errors };
+        if (validList.length === 0) return { ok: false, errors: ['File không có dòng dữ liệu sinh viên hợp lệ nào!'] };
         return { ok: true, students: validList };
     }
 
@@ -352,7 +313,7 @@
         students.forEach(sv => {
             const rawGvpb = (sv.gvpb || '').trim();
             const key = rawGvpb ? config.normalizeLecturerName(rawGvpb) : '__NO_GVPB__';
-            const displayName = rawGvpb || '⚠️ Chưa gán Giảng viên Phản biện trong Hội đồng';
+            const displayName = rawGvpb || 'Chưa gán GVPB';
 
             if (!map.has(key)) {
                 map.set(key, { key, displayName, hasGvpb: Boolean(rawGvpb), students: [] });
@@ -360,19 +321,15 @@
             map.get(key).students.push(sv);
         });
 
-        return Array.from(map.values()).sort((a, b) => {
-            if (a.hasGvpb !== b.hasGvpb) return a.hasGvpb ? -1 : 1;
-            return a.displayName.localeCompare(b.displayName, 'vi');
-        });
+        return Array.from(map.values()).sort((a, b) => a.displayName.localeCompare(b.displayName, 'vi'));
     }
 
     // =========================================================================
-    // GIAO DIỆN MODAL & SỰ KIỆN
+    // GIAO DIỆN MODAL & SỰ KIỆN (TỐI ƯU UX GỌN GÀNG, KHÔNG RỚT DÒNG)
     // =========================================================================
     function mountTriggerButton() {
         if (document.getElementById('btnOpenGvpbExportModal')) return true;
 
-        // Ưu tiên đặt ngay cạnh nút "DS SV & Phiếu GVHD" nếu đã có, hoặc trên thanh tác vụ
         const gvhdBtn = document.getElementById('btnOpenGvhdExportModal');
         const existingExportBtn = gvhdBtn || Array.from(document.querySelectorAll('button')).find(
             b => /Xuất DS|Hồ sơ HĐ|Xuất Bảng/i.test(b.textContent || '')
@@ -386,11 +343,9 @@
                 <button type="button" id="btnOpenGvpbExportModal" class="btn btn-outline-danger btn-sm fw-bold">
                     📋 DS SV & Phiếu GVPB
                 </button>`;
-            if (gvhdBtn) {
-                gvhdBtn.insertAdjacentHTML('afterend', btnHtml);
-            } else {
-                targetBar.insertAdjacentHTML('beforeend', btnHtml);
-            }
+            if (gvhdBtn) gvhdBtn.insertAdjacentHTML('afterend', btnHtml);
+            else targetBar.insertAdjacentHTML('beforeend', btnHtml);
+
             const btn = document.getElementById('btnOpenGvpbExportModal');
             if (btn) btn.addEventListener('click', openModal);
             return true;
@@ -413,113 +368,125 @@
                 <div class="modal-dialog modal-xl modal-dialog-centered modal-dialog-scrollable">
                     <div class="modal-content border-0 shadow-lg">
                         <div class="modal-header bg-danger text-white py-2">
-                            <h6 class="modal-title fw-bold">📋 DANH SÁCH SINH VIÊN THEO GVPB & XUẤT PHIẾU PHẢN BIỆN (3_Phieu_GVPB)</h6>
+                            <h6 class="modal-title fw-bold">📋 DANH SÁCH SV PHẢN BIỆN & XUẤT PHIẾU GVPB (3_Phieu_GVPB)</h6>
                             <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Đóng"></button>
                         </div>
-                        <div class="modal-body p-3 bg-light">
-                            <!-- Khối chọn nguồn dữ liệu -->
-                            <div class="card border shadow-sm mb-2">
-                                <div class="card-body p-2">
-                                    <div class="d-flex flex-wrap align-items-center justify-content-between gap-2">
-                                        <div class="fw-bold small text-dark">1. Chọn nguồn dữ liệu Giảng viên Phản biện:</div>
-                                        <div class="btn-group btn-group-sm" role="group">
-                                            <input type="radio" class="btn-check" name="gvpbSourceMode" id="radioGvpbFromHoidong" value="HOIDONG" checked>
-                                            <label class="btn btn-outline-primary fw-bold" for="radioGvpbFromHoidong">
-                                                🏛️ Lấy từ Hội đồng hiện có (đã nạp / đã gán)
-                                            </label>
+                        <div class="modal-body p-2 p-md-3 bg-light">
+                            <!-- Thanh chuyển nhanh 3 nguồn dữ liệu (gọn 1 hàng) -->
+                            <div class="bg-white p-2 rounded border shadow-sm mb-2">
+                                <div class="d-flex flex-wrap align-items-center justify-content-between gap-2">
+                                    <div class="btn-group btn-group-sm flex-wrap" role="group">
+                                        <input type="radio" class="btn-check" name="gvpbSourceMode" id="radioGvpbFromMaster" value="MASTER_SELECT" checked>
+                                        <label class="btn btn-outline-primary fw-bold" for="radioGvpbFromMaster">
+                                            🗂️ Chọn từ DS Toàn trường (Lọc Ngành)
+                                        </label>
 
-                                            <input type="radio" class="btn-check" name="gvpbSourceMode" id="radioGvpbFromUpload" value="UPLOAD_PB">
-                                            <label class="btn btn-outline-success fw-bold" for="radioGvpbFromUpload">
-                                                📤 Tải lên File Danh sách Phản biện
-                                            </label>
-                                        </div>
+                                        <input type="radio" class="btn-check" name="gvpbSourceMode" id="radioGvpbFromHoidong" value="HOIDONG">
+                                        <label class="btn btn-outline-dark fw-bold" for="radioGvpbFromHoidong">
+                                            🏛️ Từ Hội đồng hiện có (<span id="badgeCountHdSv">0</span>)
+                                        </label>
+
+                                        <input type="radio" class="btn-check" name="gvpbSourceMode" id="radioGvpbFromUpload" value="UPLOAD_PB">
+                                        <label class="btn btn-outline-success fw-bold" for="radioGvpbFromUpload">
+                                            📤 Tải Excel DS Phản biện
+                                        </label>
                                     </div>
 
-                                    <!-- Khu vực Upload File Danh sách Phản biện (ẩn khi chọn Hội đồng hiện có) -->
-                                    <div id="boxUploadPhanBienZone" class="d-none mt-2 pt-2 border-top">
-                                        <div class="row g-2 align-items-center">
-                                            <div class="col-md-7">
-                                                <div class="input-group input-group-sm">
-                                                    <input type="file" id="inputUploadPhanBienExcel" class="form-control" accept=".xlsx,.xls">
-                                                    <button type="button" id="btnValidateAndLoadPbFile" class="btn btn-success fw-bold">
-                                                        ⚡ Rà soát & Nạp DS Phản biện
-                                                    </button>
-                                                </div>
-                                                <div class="form-text small">
-                                                    Bắt buộc: <strong>Mã SV, Họ và tên Sinh viên, GVPB</strong>. Không bắt buộc: Lớp, Tên đề tài, GVHD (tự bổ sung từ DS toàn trường).
-                                                </div>
-                                            </div>
-                                            <div class="col-md-5 text-md-end">
-                                                <button type="button" id="btnDownloadSamplePbExcel" class="btn btn-outline-secondary btn-sm fw-bold">
-                                                    ⬇️ Tải File mẫu DS Phản biện (.xlsx)
+                                    <div class="d-flex gap-1">
+                                        <button type="button" id="btnExportExcelByGvpb" class="btn btn-outline-success btn-sm fw-bold text-nowrap">
+                                            📊 Xuất Excel
+                                        </button>
+                                        <button type="button" id="btnExportSelectedPhieuGvpb" class="btn btn-danger btn-sm fw-bold text-nowrap" disabled>
+                                            📄 Xuất Phiếu GVPB (<span id="countSelectedGvpbSv">0</span>)
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <!-- Panel riêng cho chế độ 2: Chọn từ DS Toàn trường lọc theo Ngành & Nhập tên GVPB -->
+                                <div id="boxMasterSelectZone" class="row g-2 align-items-end mt-1 pt-2 border-top">
+                                    <div class="col-md-4">
+                                        <label class="form-label small fw-bold text-primary mb-1">1. Tên Giảng viên Phản biện (in lên phiếu):</label>
+                                        <input type="text" id="inputSelfGvpbName" list="datalistAllLecturers" class="form-control form-control-sm fw-bold border-primary" placeholder="Chọn hoặc gõ họ tên GVPB (VD: ThS. Nguyễn Văn A)...">
+                                        <datalist id="datalistAllLecturers"></datalist>
+                                    </div>
+                                    <div class="col-md-4">
+                                        <label class="form-label small fw-bold text-muted mb-1">2. Lọc theo Ngành / Mã lớp:</label>
+                                        <select id="filterMasterNganhSelect" class="form-select form-select-sm fw-bold">
+                                            <option value="__ALL__">-- Tất cả Ngành / Lớp --</option>
+                                        </select>
+                                    </div>
+                                    <div class="col-md-4">
+                                        <label class="form-label small fw-bold text-muted mb-1">3. Tìm nhanh SV (MSSV, Tên, Đề tài, GVHD):</label>
+                                        <input type="text" id="searchMasterSvInput" class="form-control form-control-sm" placeholder="Nhập từ khóa tìm kiếm...">
+                                    </div>
+                                </div>
+
+                                <!-- Panel riêng cho chế độ 1: Lọc theo GVPB từ Hội đồng hiện có -->
+                                <div id="boxHoidongFilterZone" class="d-none row g-2 align-items-end mt-1 pt-2 border-top">
+                                    <div class="col-md-6">
+                                        <label class="form-label small fw-bold text-muted mb-1">Lọc theo Giảng viên Phản biện trong Hội đồng:</label>
+                                        <select id="filterGvpbSelect" class="form-select form-select-sm fw-bold">
+                                            <option value="__ALL__">-- Tất cả Giảng viên Phản biện --</option>
+                                        </select>
+                                    </div>
+                                    <div class="col-md-6">
+                                        <label class="form-label small fw-bold text-muted mb-1">Tìm nhanh (MSSV, Họ tên, Lớp, Đề tài):</label>
+                                        <input type="text" id="searchGvpbSvInput" class="form-control form-control-sm" placeholder="Nhập từ khóa tìm kiếm...">
+                                    </div>
+                                </div>
+
+                                <!-- Panel riêng cho chế độ 3: Upload File Danh sách Phản biện -->
+                                <div id="boxUploadPhanBienZone" class="d-none mt-2 pt-2 border-top">
+                                    <div class="row g-2 align-items-center">
+                                        <div class="col-md-7">
+                                            <div class="input-group input-group-sm">
+                                                <input type="file" id="inputUploadPhanBienExcel" class="form-control" accept=".xlsx,.xls">
+                                                <button type="button" id="btnValidateAndLoadPbFile" class="btn btn-success fw-bold">
+                                                    ⚡ Rà soát & Nạp file
                                                 </button>
                                             </div>
+                                        </div>
+                                        <div class="col-md-5 text-md-end">
+                                            <button type="button" id="btnDownloadSamplePbExcel" class="btn btn-outline-secondary btn-sm fw-bold">
+                                                ⬇️ Tải File mẫu DS Phản biện (.xlsx)
+                                            </button>
                                         </div>
                                     </div>
                                 </div>
                             </div>
 
-                            <!-- Khung báo lỗi đối soát / cảnh báo -->
-                            <div id="gvpbExportAlert" class="alert alert-danger d-none border-2 shadow-sm mb-2 small"></div>
+                            <!-- Khung báo lỗi / nhắc nhở -->
+                            <div id="gvpbExportAlert" class="alert alert-warning d-none border-2 shadow-sm py-2 px-3 mb-2 small"></div>
 
-                            <!-- Khu vực lọc & bảng chọn sinh viên -->
-                            <div id="gvpbExportWorkspace">
-                                <div class="row g-2 align-items-center bg-white p-2 rounded border shadow-sm mb-2">
-                                    <div class="col-md-4">
-                                        <label class="form-label small fw-bold text-muted mb-1">Lọc theo Giảng viên Phản biện (GVPB):</label>
-                                        <select id="filterGvpbSelect" class="form-select form-select-sm fw-bold">
-                                            <option value="__ALL__">-- Tất cả Giảng viên Phản biện --</option>
-                                        </select>
-                                    </div>
-                                    <div class="col-md-4">
-                                        <label class="form-label small fw-bold text-muted mb-1">Tìm nhanh (MSSV, Họ tên, Lớp, Đề tài):</label>
-                                        <input type="text" id="searchGvpbSvInput" class="form-control form-control-sm" placeholder="Nhập từ khóa tìm kiếm...">
-                                    </div>
-                                    <div class="col-md-4 text-md-end">
-                                        <div class="mb-1">
-                                            <span id="badgeGvpbDataSource" class="badge bg-info text-dark">Nguồn: Hội đồng hiện có</span>
-                                        </div>
-                                        <div class="d-flex justify-content-md-end gap-1 flex-wrap">
-                                            <button type="button" id="btnExportExcelByGvpb" class="btn btn-outline-success btn-sm fw-bold">
-                                                📊 Xuất Excel DS PB
-                                            </button>
-                                            <button type="button" id="btnExportSelectedPhieuGvpb" class="btn btn-danger btn-sm fw-bold" disabled>
-                                                📄 Xuất Phiếu GVPB (<span id="countSelectedGvpbSv">0</span>)
-                                            </button>
-                                        </div>
-                                    </div>
+                            <!-- Thanh chọn tất cả -->
+                            <div class="d-flex justify-content-between align-items-center bg-white px-3 py-1 rounded border mb-2 small">
+                                <div class="form-check mb-0">
+                                    <input class="form-check-input" type="checkbox" id="chkSelectAllGvpbSv">
+                                    <label class="form-check-label fw-bold text-danger" for="chkSelectAllGvpbSv">
+                                        Chọn tất cả sinh viên hợp lệ đang hiển thị
+                                    </label>
                                 </div>
+                                <div class="text-muted">
+                                    Đã chọn: <strong id="lblSelectedGvpbSummary" class="text-danger">0</strong> SV (nén chung 1 file)
+                                </div>
+                            </div>
 
-                                <!-- Thanh chọn tất cả -->
-                                <div class="d-flex justify-content-between align-items-center bg-white px-3 py-2 rounded border mb-2 small">
-                                    <div class="form-check mb-0">
-                                        <input class="form-check-input" type="checkbox" id="chkSelectAllGvpbSv">
-                                        <label class="form-check-label fw-bold text-danger" for="chkSelectAllGvpbSv">
-                                            Chọn tất cả sinh viên hợp lệ đang hiển thị
-                                        </label>
-                                    </div>
-                                    <div class="text-muted">
-                                        Đã chọn: <strong id="lblSelectedGvpbSummary" class="text-danger">0</strong> sinh viên (nén chung vào 1 file)
-                                    </div>
-                                </div>
-
-                                <!-- Bảng danh sách nhóm theo GVPB -->
-                                <div class="table-responsive bg-white rounded border shadow-sm" style="max-height: 46vh;">
-                                    <table class="table table-bordered table-hover table-sm align-middle mb-0 small">
-                                        <thead class="table-dark sticky-top">
-                                            <tr>
-                                                <th class="text-center" style="width: 42px;">Chọn</th>
-                                                <th class="text-center" style="width: 46px;">STT</th>
-                                                <th style="width: 110px;">MSSV</th>
-                                                <th style="width: 175px;">Họ và tên</th>
-                                                <th style="width: 90px;">Lớp</th>
-                                                <th>Tên đề tài Đồ án Tốt nghiệp</th>
-                                                <th style="width: 175px;">GV Hướng dẫn</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody id="tbodyGvpbStudents"></tbody>
-                                    </table>
-                                </div>
+                            <!-- Bảng danh sách sinh viên (tối ưu chiều cao hiển thị nhiều dòng) -->
+                            <div class="table-responsive bg-white rounded border shadow-sm" style="max-height: 54vh;">
+                                <table class="table table-bordered table-hover table-sm align-middle mb-0 small">
+                                    <thead class="table-dark sticky-top">
+                                        <tr>
+                                            <th class="text-center" style="width: 40px;">Chọn</th>
+                                            <th class="text-center" style="width: 44px;">STT</th>
+                                            <th style="width: 108px;">MSSV</th>
+                                            <th style="width: 170px;">Họ và tên</th>
+                                            <th style="width: 88px;">Lớp</th>
+                                            <th>Tên đề tài Đồ án Tốt nghiệp</th>
+                                            <th style="width: 170px;">GV Hướng dẫn</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="tbodyGvpbStudents"></tbody>
+                                </table>
                             </div>
                         </div>
                         <div class="modal-footer py-2 bg-white">
@@ -535,25 +502,31 @@
     }
 
     function bindEvents() {
-        const radioHd = document.getElementById('radioGvpbFromHoidong');
-        const radioUp = document.getElementById('radioGvpbFromUpload');
-        if (!radioHd || radioHd.dataset.bound) return;
-        radioHd.dataset.bound = '1';
+        const radioMaster = document.getElementById('radioGvpbFromMaster');
+        if (!radioMaster || radioMaster.dataset.bound) return;
+        radioMaster.dataset.bound = '1';
 
-        radioHd.addEventListener('change', () => {
-            if (radioHd.checked) switchSourceMode('HOIDONG');
-        });
-        radioUp.addEventListener('change', () => {
-            if (radioUp.checked) switchSourceMode('UPLOAD_PB');
+        document.querySelectorAll('input[name="gvpbSourceMode"]').forEach(r => {
+            r.addEventListener('change', () => {
+                if (r.checked) switchSourceMode(r.value);
+            });
         });
 
+        // Sự kiện cho chế độ chọn từ DS Toàn trường
+        document.getElementById('inputSelfGvpbName').addEventListener('input', renderTable);
+        document.getElementById('filterMasterNganhSelect').addEventListener('change', renderTable);
+        document.getElementById('searchMasterSvInput').addEventListener('input', renderTable);
+
+        // Sự kiện cho chế độ Hội đồng
+        document.getElementById('filterGvpbSelect').addEventListener('change', renderTable);
+        document.getElementById('searchGvpbSvInput').addEventListener('input', renderTable);
+
+        // Sự kiện Upload file Phản biện
         document.getElementById('btnDownloadSamplePbExcel').addEventListener('click', downloadSamplePhanBienTemplate);
-
         document.getElementById('btnValidateAndLoadPbFile').addEventListener('click', async () => {
-            const fileInput = document.getElementById('inputUploadPhanBienExcel');
-            const file = fileInput.files?.[0];
+            const file = document.getElementById('inputUploadPhanBienExcel').files?.[0];
             if (!file) {
-                showAlert('Vui lòng chọn tệp Excel Danh sách Phản biện (.xlsx) trước khi bấm Rà soát & Nạp!');
+                showAlert('Vui lòng chọn tệp Excel Danh sách Phản biện (.xlsx) trước khi bấm Rà soát & Nạp!', 'warning');
                 return;
             }
             hideAlert();
@@ -565,21 +538,22 @@
                     selectedMssvSet.clear();
                     renderTable();
                     showAlert(`
-                        <div class="fw-bold mb-1">⛔ PHÁT HIỆN LỖI DỮ LIỆU — VUI LÒNG CHỈNH SỬA FILE VÀ TẢI LẠI:</div>
+                        <div class="fw-bold mb-1">⛔ PHÁT HIỆN LỖI DỮ LIỆU — VUI LÒNG SỬA FILE VÀ TẢI LẠI:</div>
                         <ul class="mb-0 ps-3">${res.errors.map(e => `<li>${e}</li>`).join('')}</ul>
-                    `);
+                    `, 'danger');
                     return;
                 }
                 uploadedPbStudents = res.students;
-                refreshDataAndUI(uploadedPbStudents, `🟢 Nguồn: File DS Phản biện đã tải lên (${uploadedPbStudents.length} SV)`);
+                currentGroupedData = groupStudentsByGvpb(uploadedPbStudents);
+                selectedMssvSet.clear();
+                populateGvpbDropdown(currentGroupedData);
+                renderTable();
             } catch (err) {
-                showAlert(`⛔ Lỗi đọc file Excel: ${err.message}`);
+                showAlert(`⛔ Lỗi đọc file Excel: ${err.message}`, 'danger');
             }
         });
 
-        document.getElementById('filterGvpbSelect').addEventListener('change', renderTable);
-        document.getElementById('searchGvpbSvInput').addEventListener('input', renderTable);
-
+        // Chọn tất cả
         document.getElementById('chkSelectAllGvpbSv').addEventListener('change', function () {
             const checked = this.checked;
             document.querySelectorAll('#tbodyGvpbStudents .chk-gvpb-sv:not(:disabled)').forEach(cb => {
@@ -597,8 +571,9 @@
         document.getElementById('btnExportSelectedPhieuGvpb').addEventListener('click', exportSelectedPhieuGvpb);
     }
 
-    function showAlert(htmlMsg) {
+    function showAlert(htmlMsg, type = 'warning') {
         const el = document.getElementById('gvpbExportAlert');
+        el.className = `alert alert-${type} border-2 shadow-sm py-2 px-3 mb-2 small`;
         el.innerHTML = htmlMsg;
         el.classList.remove('d-none');
     }
@@ -609,46 +584,84 @@
         el.innerHTML = '';
     }
 
+    function populateGvpbDropdown(groups) {
+        const validGroups = groups.filter(g => g.hasGvpb);
+        const selectEl = document.getElementById('filterGvpbSelect');
+        selectEl.innerHTML = `<option value="__ALL__">-- Tất cả GVPB (${validGroups.length} GV) --</option>` +
+            validGroups.map(g => `<option value="${g.key}">${g.displayName} (${g.students.length} SV)</option>`).join('');
+    }
+
     async function switchSourceMode(mode) {
         currentSourceMode = mode;
         hideAlert();
         selectedMssvSet.clear();
 
-        const uploadBox = document.getElementById('boxUploadPhanBienZone');
-        if (mode === 'HOIDONG') {
-            uploadBox.classList.add('d-none');
+        document.getElementById('boxMasterSelectZone').classList.toggle('d-none', mode !== 'MASTER_SELECT');
+        document.getElementById('boxHoidongFilterZone').classList.toggle('d-none', mode !== 'HOIDONG');
+        document.getElementById('boxUploadPhanBienZone').classList.toggle('d-none', mode !== 'UPLOAD_PB');
+
+        if (mode === 'MASTER_SELECT') {
+            try {
+                const { list } = await loadMasterSchoolData();
+                const selectedKhoa = normalizeHeader(config.getSelectedKhoa());
+                const filteredByKhoa = selectedKhoa
+                    ? list.filter(sv => !sv.khoa || selectedKhoa.includes(normalizeHeader(sv.khoa)) || normalizeHeader(sv.khoa).includes(selectedKhoa))
+                    : list;
+                const workingList = filteredByKhoa.length > 0 ? filteredByKhoa : list;
+
+                // Đổ danh sách Ngành / Mã lớp vào dropdown lọc
+                const majorSet = new Set();
+                const lecturerSet = new Set();
+                workingList.forEach(sv => {
+                    if (sv.nganh) majorSet.add(sv.nganh);
+                    if (sv.gvhd) lecturerSet.add(sv.gvhd);
+                });
+
+                const nganhSelect = document.getElementById('filterMasterNganhSelect');
+                const prevNganh = nganhSelect.value;
+                nganhSelect.innerHTML = `<option value="__ALL__">-- Tất cả Ngành / Lớp (${workingList.length} SV) --</option>` +
+                    Array.from(majorSet).sort().map(ng => {
+                        const cnt = workingList.filter(s => s.nganh === ng).length;
+                        return `<option value="${ng}">Ngành / Khối lớp: ${ng} (${cnt} SV)</option>`;
+                    }).join('');
+                if (Array.from(majorSet).includes(prevNganh)) nganhSelect.value = prevNganh;
+
+                // Gợi ý danh sách giảng viên có sẵn trong datalist để GVPB chọn nhanh 1 click
+                const dl = document.getElementById('datalistAllLecturers');
+                dl.innerHTML = Array.from(lecturerSet).sort((a, b) => a.localeCompare(b, 'vi'))
+                    .map(gv => `<option value="${gv}">`).join('');
+
+                currentGroupedData = [{
+                    key: '__MASTER_POOL__',
+                    displayName: 'Danh sách Sinh viên Toàn trường',
+                    hasGvpb: true,
+                    students: workingList
+                }];
+                renderTable();
+            } catch (err) {
+                showAlert(`⛔ ${err.message}`, 'danger');
+            }
+        } else if (mode === 'HOIDONG') {
             const hdStudents = await extractStudentsFromExistingHoidongs();
             if (hdStudents.length === 0) {
                 currentGroupedData = [];
                 renderTable();
-                showAlert('⚠️ Chưa có Sinh viên nào được xếp vào các Hội đồng hiện tại. Bạn có thể chuyển sang tab <strong>"📤 Tải lên File Danh sách Phản biện"</strong> bên trên để nạp danh sách phản biện từ Excel.');
+                showAlert('ℹ️ Chưa có sinh viên nào được xếp vào Hội đồng. Hãy chọn tab <strong>"🗂️ Chọn từ DS Toàn trường (Lọc Ngành)"</strong> bên trái để tick chọn sinh viên trực tiếp.', 'info');
             } else {
-                refreshDataAndUI(hdStudents, `🔵 Nguồn: Hội đồng hiện có (${hdStudents.length} SV)`);
-            }
-        } else {
-            uploadBox.classList.remove('d-none');
-            if (uploadedPbStudents.length > 0) {
-                refreshDataAndUI(uploadedPbStudents, `🟢 Nguồn: File DS Phản biện đã tải lên (${uploadedPbStudents.length} SV)`);
-            } else {
-                currentGroupedData = [];
+                currentGroupedData = groupStudentsByGvpb(hdStudents);
+                populateGvpbDropdown(currentGroupedData);
                 renderTable();
             }
+        } else if (mode === 'UPLOAD_PB') {
+            document.getElementById('boxHoidongFilterZone').classList.toggle('d-none', uploadedPbStudents.length === 0);
+            if (uploadedPbStudents.length > 0) {
+                currentGroupedData = groupStudentsByGvpb(uploadedPbStudents);
+                populateGvpbDropdown(currentGroupedData);
+            } else {
+                currentGroupedData = [];
+            }
+            renderTable();
         }
-    }
-
-    function refreshDataAndUI(students, badgeText) {
-        currentGroupedData = groupStudentsByGvpb(students);
-        selectedMssvSet.clear();
-
-        const badge = document.getElementById('badgeGvpbDataSource');
-        badge.textContent = badgeText;
-
-        const validGroups = currentGroupedData.filter(g => g.hasGvpb);
-        const selectEl = document.getElementById('filterGvpbSelect');
-        selectEl.innerHTML = `<option value="__ALL__">-- Tất cả GVPB (${validGroups.length} GV) --</option>` +
-            validGroups.map(g => `<option value="${g.key}">${g.displayName} (${g.students.length} SV)</option>`).join('');
-
-        renderTable();
     }
 
     async function openModal() {
@@ -657,16 +670,51 @@
         modal.show();
 
         const hdStudents = await extractStudentsFromExistingHoidongs();
+        document.getElementById('badgeCountHdSv').textContent = hdStudents.length;
+
+        // Mặc định thông minh: Có HĐ -> mở tab Hội đồng; Chưa có HĐ -> mở thẳng tab Chọn từ DS Toàn trường
         if (hdStudents.length > 0) {
             document.getElementById('radioGvpbFromHoidong').checked = true;
             await switchSourceMode('HOIDONG');
         } else {
-            document.getElementById('radioGvpbFromUpload').checked = true;
-            await switchSourceMode('UPLOAD_PB');
+            document.getElementById('radioGvpbFromMaster').checked = true;
+            await switchSourceMode('MASTER_SELECT');
         }
     }
 
     function getFilteredGroups() {
+        if (currentSourceMode === 'MASTER_SELECT') {
+            const nganhVal = document.getElementById('filterMasterNganhSelect').value;
+            const kw = normalizeHeader(document.getElementById('searchMasterSvInput').value);
+            const selfGvpbRaw = document.getElementById('inputSelfGvpbName').value.trim();
+            const selfGvpbNorm = selfGvpbRaw ? config.normalizeLecturerName(selfGvpbRaw) : '';
+
+            const pool = currentGroupedData[0]?.students || [];
+            const filtered = pool.filter(sv => {
+                if (nganhVal !== '__ALL__' && sv.nganh !== nganhVal) return false;
+                if (kw) {
+                    const hit = normalizeHeader(sv.mssv).includes(kw) ||
+                        normalizeHeader(sv.hoTen).includes(kw) ||
+                        normalizeHeader(sv.lop).includes(kw) ||
+                        normalizeHeader(sv.deTai).includes(kw) ||
+                        normalizeHeader(sv.gvhd).includes(kw);
+                    if (!hit) return false;
+                }
+                return true;
+            }).map(sv => ({
+                ...sv,
+                gvpb: selfGvpbRaw,
+                isConflict: Boolean(selfGvpbNorm && sv.gvhd && config.normalizeLecturerName(sv.gvhd) === selfGvpbNorm)
+            }));
+
+            return filtered.length > 0 ? [{
+                key: '__MASTER_POOL__',
+                displayName: selfGvpbRaw ? `GVPB: ${selfGvpbRaw}` : 'Danh sách SV (Nhập tên GVPB ở ô số 1 phía trên)',
+                hasGvpb: true,
+                students: filtered
+            }] : [];
+        }
+
         const selectedGvpb = document.getElementById('filterGvpbSelect').value;
         const kw = normalizeHeader(document.getElementById('searchGvpbSvInput').value);
 
@@ -691,36 +739,42 @@
         const groups = getFilteredGroups();
 
         if (groups.length === 0) {
-            tbody.innerHTML = `<tr><td colspan="7" class="text-center text-muted py-4">Chưa có dữ liệu sinh viên phản biện để hiển thị.</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="7" class="text-center text-muted py-4">Không tìm thấy sinh viên phù hợp với điều kiện lọc.</td></tr>`;
             updateSelectionCounters();
             return;
         }
 
         let html = '';
         groups.forEach(group => {
-            const disabledAttr = group.hasGvpb ? '' : 'disabled';
+            const disabledGroupAttr = group.hasGvpb ? '' : 'disabled';
             const rowHeaderClass = group.hasGvpb ? 'table-danger' : 'table-warning';
-            const allGroupChecked = group.hasGvpb && group.students.every(sv => selectedMssvSet.has(sv.mssv));
+            const selectableSvs = group.students.filter(sv => group.hasGvpb && !sv.isConflict);
+            const allGroupChecked = selectableSvs.length > 0 && selectableSvs.every(sv => selectedMssvSet.has(sv.mssv));
 
             html += `
                 <tr class="${rowHeaderClass}">
                     <td class="text-center">
-                        <input type="checkbox" class="form-check-input chk-gvpb-group" data-group="${group.key}" ${allGroupChecked ? 'checked' : ''} ${disabledAttr}>
+                        <input type="checkbox" class="form-check-input chk-gvpb-group" data-group="${group.key}" ${allGroupChecked ? 'checked' : ''} ${disabledGroupAttr}>
                     </td>
                     <td colspan="6" class="fw-bold ${group.hasGvpb ? 'text-danger' : 'text-dark'}">
-                        🧑‍🏫 GVPB: ${group.displayName} <span class="badge bg-danger ms-1">${group.students.length} SV</span>
+                        🧑‍🏫 ${group.displayName} <span class="badge bg-danger ms-1">${group.students.length} SV</span>
                     </td>
                 </tr>`;
 
             group.students.forEach((sv, idx) => {
-                const isChecked = group.hasGvpb && selectedMssvSet.has(sv.mssv);
+                const isDisabled = !group.hasGvpb || sv.isConflict;
+                if (sv.isConflict && selectedMssvSet.has(sv.mssv)) {
+                    selectedMssvSet.delete(sv.mssv); // Tự bỏ chọn nếu phát hiện trùng GVHD
+                }
+                const isChecked = !isDisabled && selectedMssvSet.has(sv.mssv);
                 const conflictBadge = sv.isConflict
-                    ? `<span class="badge bg-danger ms-1" title="Vi phạm: GVPB trùng GVHD">⚠️ Trùng GVHD</span>`
+                    ? `<span class="badge bg-danger ms-1" title="Không thể phản biện sinh viên do chính mình hướng dẫn">⚠️ Trùng GVHD</span>`
                     : '';
+
                 html += `
-                    <tr class="${sv.isConflict ? 'table-warning' : ''}">
+                    <tr class="${sv.isConflict ? 'table-warning text-muted' : ''}">
                         <td class="text-center">
-                            <input type="checkbox" class="form-check-input chk-gvpb-sv" data-group="${group.key}" data-mssv="${sv.mssv}" ${isChecked ? 'checked' : ''} ${disabledAttr}>
+                            <input type="checkbox" class="form-check-input chk-gvpb-sv" data-group="${group.key}" data-mssv="${sv.mssv}" ${isChecked ? 'checked' : ''} ${isDisabled ? 'disabled' : ''}>
                         </td>
                         <td class="text-center">${idx + 1}</td>
                         <td class="fw-semibold">${sv.mssv}</td>
@@ -753,9 +807,9 @@
                 else selectedMssvSet.delete(this.dataset.mssv);
 
                 const gKey = this.dataset.group;
-                const groupCbs = Array.from(tbody.querySelectorAll(`.chk-gvpb-sv[data-group="${CSS.escape(gKey)}"]`));
+                const groupCbs = Array.from(tbody.querySelectorAll(`.chk-gvpb-sv[data-group="${CSS.escape(gKey)}"]:not(:disabled)`));
                 const gHeaderCb = tbody.querySelector(`.chk-gvpb-group[data-group="${CSS.escape(gKey)}"]`);
-                if (gHeaderCb) gHeaderCb.checked = groupCbs.every(item => item.checked);
+                if (gHeaderCb) gHeaderCb.checked = groupCbs.length > 0 && groupCbs.every(item => item.checked);
 
                 updateSelectionCounters();
             });
@@ -781,7 +835,8 @@
         let stt = 1;
         groups.forEach(g => {
             g.students.forEach(sv => {
-                rows.push([stt++, g.displayName, sv.mssv, sv.hoTen, sv.lop, sv.deTai, sv.gvhd]);
+                if (selectedMssvSet.size > 0 && !selectedMssvSet.has(sv.mssv)) return;
+                rows.push([stt++, sv.gvpb || g.displayName, sv.mssv, sv.hoTen, sv.lop, sv.deTai, sv.gvhd]);
             });
         });
 
@@ -792,13 +847,19 @@
         XLSX.writeFile(wb, 'Danh_Sach_SV_Theo_GVPB.xlsx');
     }
 
-    /**
-     * Xuất 3_Phieu_GVPB cho các SV đã chọn:
-     * - 1 SV -> Tải thẳng file Phieu_GVPB_<MSSV>_<HoTen>.docx
-     * - >= 2 SV -> Nén chung tất cả vào gốc 1 file Phieu_GVPB_Theo_Lua_Chon.zip
-     */
     async function exportSelectedPhieuGvpb() {
         if (selectedMssvSet.size === 0) return;
+
+        // Kiểm tra bắt buộc tên GVPB nếu đang ở chế độ tự chọn từ DS Toàn trường
+        let selfGvpbName = '';
+        if (currentSourceMode === 'MASTER_SELECT') {
+            selfGvpbName = document.getElementById('inputSelfGvpbName').value.trim();
+            if (!selfGvpbName) {
+                showAlert('⚠️ Vui lòng chọn hoặc nhập <strong>Tên Giảng viên Phản biện</strong> ở ô số 1 phía trên trước khi xuất phiếu!', 'warning');
+                document.getElementById('inputSelfGvpbName').focus();
+                return;
+            }
+        }
 
         if (typeof config.generatePhieuGvpbBlob !== 'function') {
             alert('Chưa kết nối hàm tạo mẫu 3_Phieu_GVPB.docx trong main.js!');
@@ -806,7 +867,13 @@
         }
 
         const allStudents = currentGroupedData.flatMap(g => g.students);
-        const selectedStudents = allStudents.filter(sv => selectedMssvSet.has(sv.mssv));
+        const selectedStudents = allStudents
+            .filter(sv => selectedMssvSet.has(sv.mssv))
+            .map(sv => ({
+                ...sv,
+                gvpb: currentSourceMode === 'MASTER_SELECT' ? selfGvpbName : sv.gvpb
+            }));
+
         const meta = config.getSessionMeta();
 
         if (selectedStudents.length === 1) {
@@ -822,15 +889,12 @@
             const blob = await config.generatePhieuGvpbBlob(sv, meta);
             const safeName = sv.hoTen.replace(/[\\/:*?"<>|]/g, '_');
             const safeGvpb = (sv.gvpb || 'GVPB').replace(/[\\/:*?"<>|]/g, '_');
-            // Nén chung tất cả vào 1 file .ZIP (đặt tên kèm tên GVPB để dễ tra cứu & in ấn)
             zip.file(`Phieu_GVPB_${safeGvpb}_${sv.mssv}_${safeName}.docx`, blob);
         }
 
-        const selectedFilterKey = document.getElementById('filterGvpbSelect').value;
-        const filterObj = currentGroupedData.find(g => g.key === selectedFilterKey);
-        const zipSuffix = filterObj
-            ? filterObj.displayName.replace(/[\\/:*?"<>|]/g, '_')
-            : 'Tat_Ca_GVPB';
+        const zipSuffix = currentSourceMode === 'MASTER_SELECT'
+            ? selfGvpbName.replace(/[\\/:*?"<>|]/g, '_')
+            : 'Theo_Lua_Chon';
 
         const zipBlob = await zip.generateAsync({ type: 'blob' });
         triggerDownload(zipBlob, `Phieu_GVPB_${zipSuffix}.zip`);
