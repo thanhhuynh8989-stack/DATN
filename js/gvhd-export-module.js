@@ -27,12 +27,74 @@
 
     // Hàm fallback chuẩn hóa tên GV nếu chưa truyền hàm gốc vào
     function defaultNormalizeLecturer(name) {
-        return String(name || '')
+        let s = String(name || '')
             .normalize('NFC')
-            .replace(/^(gs\.?\s*ts\.?|pgs\.?\s*ts\.?|ts\.?|ths\.?|ks\.?|cn\.?|gv\.?)\s+/i, '')
             .replace(/\s+/g, ' ')
             .trim()
-            .toLowerCase();
+            .toLowerCase()
+            .replace(/oà/g, 'òa').replace(/oá/g, 'óa').replace(/oả/g, 'ỏa').replace(/oã/g, 'õa').replace(/oạ/g, 'ọa')
+            .replace(/uỳ/g, 'ùy').replace(/uý/g, 'úy').replace(/uỷ/g, 'ủy').replace(/uỹ/g, 'ũy').replace(/uỵ/g, 'ụy');
+
+        // Xóa lặp toàn bộ tiền tố học hàm/học vị (kể cả viết dính "ts.nguyễn" hay sai dấu "th.s")
+        const titleRegex = /^(giáo\s*sư|phó\s*giáo\s*sư|tiến\s*sĩ|thạc\s*sĩ|g\.?s|p\.?g\.?s|t\.?s|th\.?s|n\.?c\.?s|b\.?s|c\.?k\.?i{1,2}|k\.?s|c\.?n|g\.?v)[\s.\-\/]+/i;
+        while (titleRegex.test(s)) {
+            s = s.replace(titleRegex, '').trim();
+        }
+
+        // Chuẩn hóa khoảng trắng quanh ký hiệu phân biệt (A), (B)
+        return s.replace(/\s*\(\s*/g, ' (').replace(/\s*\)\s*/g, ')').trim();
+    }
+
+    // Chuẩn hóa hình thức hiển thị tên Giảng viên đẹp & đồng nhất
+    function formatLecturerDisplayName(rawName) {
+        let s = String(rawName || '').normalize('NFC').replace(/\s+/g, ' ').trim();
+        if (!s) return '';
+
+        const lettersOnly = s.replace(/[^a-zA-ZÀ-ỹ]/g, '');
+        if (lettersOnly.length > 0 && lettersOnly === lettersOnly.toUpperCase()) {
+            s = s.toLowerCase().replace(/(^|\s|\.)([a-zà-ỹ])/g, (_, sep, ch) => sep + ch.toUpperCase());
+            s = s.replace(/\bGs\b/g, 'GS')
+                 .replace(/\bPgs\b/g, 'PGS')
+                 .replace(/\bTs\b/g, 'TS')
+                 .replace(/\bThs\b/g, 'ThS')
+                 .replace(/\bNcs\b/g, 'NCS')
+                 .replace(/\bKs\b/g, 'KS')
+                 .replace(/\bCn\b/g, 'CN')
+                 .replace(/\(([a-z])\)/gi, (_, c) => `(${c.toUpperCase()})`);
+        }
+        s = s.replace(/^(GS|PGS|TS|ThS|NCS|KS|CN)\.?\s*/i, (_, prefix) => {
+            const pMap = { gs: 'GS', pgs: 'PGS', ts: 'TS', ths: 'ThS', ncs: 'NCS', ks: 'KS', cn: 'CN' };
+            return (pMap[prefix.toLowerCase()] || prefix) + '. ';
+        });
+        return s.replace(/\s+/g, ' ').trim();
+    }
+
+    // Tách Tên chính (chữ cuối cùng không tính trong ngoặc) để sắp xếp chuẩn ABC tiếng Việt
+    function compareVietnameseLecturers(nameA, nameB) {
+        const parseParts = (raw) => {
+            let clean = defaultNormalizeLecturer(raw);
+            const suffixMatch = clean.match(/\([^)]*\)/g);
+            const suffix = suffixMatch ? suffixMatch.join(' ') : '';
+            clean = clean.replace(/\([^)]*\)/g, '').replace(/\s+/g, ' ').trim();
+
+            const parts = clean.split(' ').filter(Boolean);
+            return {
+                givenName: parts.length > 0 ? parts[parts.length - 1] : '',
+                familyMiddle: parts.length > 1 ? parts.slice(0, -1).join(' ') : '',
+                suffix
+            };
+        };
+
+        const a = parseParts(nameA);
+        const b = parseParts(nameB);
+
+        const cmpGiven = a.givenName.localeCompare(b.givenName, 'vi');
+        if (cmpGiven !== 0) return cmpGiven;
+
+        const cmpFamily = a.familyMiddle.localeCompare(b.familyMiddle, 'vi');
+        if (cmpFamily !== 0) return cmpFamily;
+
+        return a.suffix.localeCompare(b.suffix, 'vi');
     }
 
     function normalizeHeader(str) {
@@ -167,21 +229,29 @@
         const map = new Map();
         students.forEach(sv => {
             const rawGvhd = (sv.gvhd || '').trim();
-            if (!rawGvhd) return; // Bỏ qua dòng chưa gán GVHD
+            if (!rawGvhd) return;
 
-            const normKey = config.normalizeLecturerName(rawGvhd);
+            // Gom nhóm bằng bộ chuẩn hóa đa biến thể học vị
+            const normKey = defaultNormalizeLecturer(rawGvhd);
+            const formattedName = formatLecturerDisplayName(rawGvhd);
+
             if (!map.has(normKey)) {
                 map.set(normKey, {
                     key: normKey,
-                    displayName: rawGvhd, // Giữ tên hiển thị đầu tiên
+                    displayName: formattedName,
                     students: []
                 });
+            } else {
+                const existing = map.get(normKey);
+                if (!/^(GS|PGS|TS|ThS)\./.test(existing.displayName) && /^(GS|PGS|TS|ThS)\./.test(formattedName)) {
+                    existing.displayName = formattedName;
+                }
             }
             map.get(normKey).students.push(sv);
         });
 
-        // Sắp xếp danh sách GVHD theo tên (tiếng Việt)
-        return Array.from(map.values()).sort((a, b) => a.displayName.localeCompare(b.displayName, 'vi'));
+        // Sắp xếp bộ lọc và bảng theo Tên giảng viên (chữ cuối cùng không tính ngoặc)
+        return Array.from(map.values()).sort((a, b) => compareVietnameseLecturers(a.displayName, b.displayName));
     }
 
     // =========================================================================
