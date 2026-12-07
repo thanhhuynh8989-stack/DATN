@@ -522,6 +522,18 @@ export async function loadCloudSession(gasUrl, sessionId, pin, otp = '') {
     };
 }
 
+export async function saveCloudHoiDong(gasUrl, sessionId, pin, otp) {
+    const { summary, payload } = serializeCurrentSession();
+    return await callGasApi(gasUrl, {
+        action: 'save_hd',
+        sessionId,
+        pin,
+        otp,
+        summary,
+        payload
+    });
+}
+
 export async function toggleCloudHDLock(gasUrl, sessionId, pin, otp, isHDLocked) {
     return await callGasApi(gasUrl, {
         action: 'toggle_hd_lock',
