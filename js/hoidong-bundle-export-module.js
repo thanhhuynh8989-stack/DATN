@@ -152,8 +152,8 @@
                 KHOA: data.khoa || '',
                 SO_HOI_DONG: data.so_hd || '',
                 STT_HOI_DONG: String(sttTrongHD),
-                NGÀY__BẢO_VỆ: '',
-                NGÀY_BẢO_VỆ: '',
+                NGÀY__BẢO_VỆ: blankDateDots,
+                NGÀY_BẢO_VỆ: blankDateDots,
                 GIỜ: '',
                 ĐỊA_ĐIỂM: 'Phòng ............, cơ sở ..............................',
                 Chủ_tịch: data.chu_tich || '',
@@ -424,6 +424,7 @@
         }
 
         bindEvents();
+        hookMainZipButton();
     }
 
     function bindEvents() {
@@ -574,6 +575,92 @@
         }
     }
 
+    function sanitizeDocxExporterFolderName(name, fallback = 'Hoi_Dong') {
+        const cleaned = String(name || '')
+            .replace(/[\\/:*?"<>|]/g, '-')
+            .replace(/\s+/g, ' ')
+            .trim();
+        return cleaned || fallback;
+    }
+
+    /**
+     * Tự động chèn thêm file Word gộp & file Excel Bảng điểm của từng Hội đồng
+     * vào thẳng bên trong thư mục Hội đồng của file Ho_So_Hoi_Dong_DATN.zip
+     * khi người dùng bấm nút gốc "📦 Xuất Hồ sơ HĐ (.ZIP)" (không cần sửa docx-exporter.js).
+     */
+    function hookMainZipButton() {
+        const attachInterceptor = () => {
+            const mainZipBtn = Array.from(document.querySelectorAll('button')).find(
+                b => b.id !== 'btnOpenHoidongBundleModal' && /Xuất Hồ sơ HĐ/i.test(b.textContent || '')
+            );
+            if (!mainZipBtn || mainZipBtn.dataset.hdBundleHooked === '1') return Boolean(mainZipBtn);
+            mainZipBtn.dataset.hdBundleHooked = '1';
+
+            // Dùng capture phase (true) để bọc window.saveAs ngay trước khi sự kiện click gốc chạy
+            mainZipBtn.addEventListener('click', () => {
+                if (typeof window.saveAs !== 'function' || window.saveAs.__isHdWrapped) return;
+
+                const originalSaveAs = window.saveAs;
+                const wrappedSaveAs = async function (blob, filename, ...rest) {
+                    // Khôi phục lại saveAs gốc ngay lập tức để không ảnh hưởng các nút khác
+                    window.saveAs = originalSaveAs;
+
+                    if (blob instanceof Blob && /Ho_So_Hoi_Dong_DATN\.zip/i.test(String(filename || ''))) {
+                        try {
+                            const councils = collectGroupedCouncils();
+                            if (councils.length > 0) {
+                                const zip = await JSZip.loadAsync(blob);
+                                const meta = config.getSessionMeta();
+
+                                for (const council of councils) {
+                                    // Dùng đúng quy tắc đặt tên thư mục của docx-exporter.js để gộp chung folder
+                                    const hdFolderName = sanitizeDocxExporterFolderName(council.soHD, 'Hoi_Dong');
+                                    const safeFileSuffix = sanitizeFileName(council.soHD);
+                                    const folder = zip.folder(hdFolderName);
+
+                                    const mergedWordBlob = buildMergedWordForCouncil(council.students);
+                                    if (mergedWordBlob) {
+                                        folder.file(`BienBan_Va_PhieuCham_${safeFileSuffix}.docx`, mergedWordBlob);
+                                    }
+
+                                    const blankExcelBuf = await buildBlankScoreExcelForCouncil(council.students, meta);
+                                    folder.file(`Bang_Diem_${safeFileSuffix}.xlsx`, blankExcelBuf);
+                                }
+
+                                const enrichedBlob = await zip.generateAsync({ type: 'blob' });
+                                return originalSaveAs.call(this, enrichedBlob, filename, ...rest);
+                            }
+                        } catch (err) {
+                            console.error('⚠️ Lỗi tự động nhúng hồ sơ tổng hợp theo Hội đồng vào ZIP:', err);
+                        }
+                    }
+
+                    return originalSaveAs.call(this, blob, filename, ...rest);
+                };
+
+                wrappedSaveAs.__isHdWrapped = true;
+                window.saveAs = wrappedSaveAs;
+
+                // Tự động hoàn nguyên saveAs sau 15 giây nếu tiến trình xuất gốc bị hủy giữa chừng
+                setTimeout(() => {
+                    if (window.saveAs === wrappedSaveAs) {
+                        window.saveAs = originalSaveAs;
+                    }
+                }, 15000);
+            }, true);
+
+            return true;
+        };
+
+        if (!attachInterceptor()) {
+            const obs = new MutationObserver(() => {
+                if (attachInterceptor()) obs.disconnect();
+            });
+            obs.observe(document.body, { childList: true, subtree: true });
+            setTimeout(() => obs.disconnect(), 5000);
+        }
+    }
+    
     global.HoidongBundleExportModule = {
         init(userConfig = {}) {
             config = { ...config, ...userConfig };
