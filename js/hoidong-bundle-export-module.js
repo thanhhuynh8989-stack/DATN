@@ -554,7 +554,7 @@
 
                 const mergedWordBlob = buildMergedWordForCouncil(council.students);
                 if (mergedWordBlob) {
-                    folder.file(`BienBan_Va_PhieuCham_${folderName}.docx`, mergedWordBlob);
+                    folder.file(`TongHop_BienBan_Va_PhieuCham_HoiDong_${folderName}.docx`, mergedWordBlob);
                 }
 
                 const blankExcelBuf = await buildBlankScoreExcelForCouncil(council.students, meta);
@@ -621,7 +621,7 @@
 
                                     const mergedWordBlob = buildMergedWordForCouncil(council.students);
                                     if (mergedWordBlob) {
-                                        folder.file(`BienBan_Va_PhieuCham_${safeFileSuffix}.docx`, mergedWordBlob);
+                                        folder.file(`TongHop_BienBan_Va_PhieuCham_HoiDong_${safeFileSuffix}.docx`, mergedWordBlob);
                                     }
 
                                     const blankExcelBuf = await buildBlankScoreExcelForCouncil(council.students, meta);
