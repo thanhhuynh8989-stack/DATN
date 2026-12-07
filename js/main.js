@@ -1387,25 +1387,58 @@ function bindCloudSessionEvents() {
 
         try {
             const res = await loadCloudSession(gasUrl, sessionId, pin, otp);
-            if (res.ok && res.payload) {
+            if (res && res.ok) {
+                let rawPayload = res.payload ?? res.data ?? {};
+                if (typeof rawPayload === 'string') {
+                    try {
+                        rawPayload = JSON.parse(rawPayload);
+                    } catch {
+                        rawPayload = {};
+                    }
+                }
+
+                // Chuẩn hóa toàn bộ các trường danh sách về mảng [] an toàn trước khi khôi phục DOM
+                const safePayload = {
+                    ...rawPayload,
+                    setup: rawPayload.setup || {},
+                    nganhs: Array.isArray(rawPayload.nganhs) ? rawPayload.nganhs : [],
+                    selectedNganhs: Array.isArray(rawPayload.selectedNganhs) ? rawPayload.selectedNganhs : [],
+                    poolSV: Array.isArray(rawPayload.poolSV) ? rawPayload.poolSV : [],
+                    poolGV: Array.isArray(rawPayload.poolGV) ? rawPayload.poolGV : [],
+                    hoidongs: Array.isArray(rawPayload.hoidongs)
+                        ? rawPayload.hoidongs.map(hd => ({
+                            ...hd,
+                            sinhViens: Array.isArray(hd?.sinhViens) ? hd.sinhViens : []
+                        }))
+                        : [],
+                    studentScores: (rawPayload.studentScores && typeof rawPayload.studentScores === 'object')
+                        ? rawPayload.studentScores
+                        : {},
+                    customTemplates: (rawPayload.customTemplates && typeof rawPayload.customTemplates === 'object')
+                        ? rawPayload.customTemplates
+                        : {}
+                };
+
+                const resolvedSessionId = res.sessionId || sessionId;
                 sessionState.isCloudConnected = true;
-                sessionState.sessionId = res.sessionId;
+                sessionState.sessionId = resolvedSessionId;
                 sessionState.pin = pin;
                 sessionState.otp = res.canEditHD ? otp : '';
                 sessionState.canEditHD = Boolean(res.canEditHD);
                 sessionState.isHDLocked = Boolean(res.isHDLocked);
 
-                saveSessionMeta({ sessionId: res.sessionId, pin, otp: sessionState.otp });
-                restoreSessionFromPayload(res.payload);
+                saveSessionMeta({ sessionId: resolvedSessionId, pin, otp: sessionState.otp });
+                restoreSessionFromPayload(safePayload);
                 applySessionPermissionsToUI();
-                syncScoringTemplateBadges();
-                syncCloudModalButtons();
+                if (typeof syncScoringTemplateBadges === 'function') syncScoringTemplateBadges();
+                if (typeof syncCloudModalButtons === 'function') syncCloudModalButtons();
 
                 bootstrap.Modal.getInstance(document.getElementById('modalCloudSession'))?.hide();
             } else {
-                showCloudStatus(`❌ ${res.message}`, "danger");
+                showCloudStatus(`❌ ${res?.message || 'Không tải được dữ liệu phiên từ Cloud.'}`, "danger");
             }
         } catch (err) {
+            console.error('🔥 Chi tiết lỗi tải phiên Cloud:', err);
             showCloudStatus(`❌ Lỗi kết nối GAS: ${err.message}`, "danger");
         }
     });
