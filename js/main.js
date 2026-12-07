@@ -2203,7 +2203,7 @@ document.addEventListener("DOMContentLoaded", async () => {
             btn.className = 'dropdown-item d-flex align-items-center gap-2 py-2 fw-semibold small';
             btn.style.cursor = 'pointer';
 
-            if (/Xuất DS Phản biện|Xuất DS Hội đồng|Xuất Hồ sơ HĐ/i.test(text)) {
+            if (/Xuất DS Phản biện|Xuất DS Hội đồng|Xuất Hồ sơ HĐ|Hồ sơ theo Hội đồng/i.test(text)) {
                 slotHd.appendChild(btn);
             } else if (/Phiếu GVHD|Phiếu GVPB/i.test(text)) {
                 slotGv.appendChild(btn);
