@@ -148,7 +148,7 @@
             const topMarkerLine = `HĐ số ${hdNumOnly || data.so_hd || ''} - STT ${sttTrongHD}`;
 
             // Giữ đúng bộ biến chuẩn của docx-exporter.js, để trống Thời gian & Địa điểm
-            const blankDateDots = '.....................................';
+            const blankDateDots = '.... tháng .... năm 20....';
             const baseContext = {
                 KHOA: data.khoa || '',
                 SO_HOI_DONG: data.so_hd || '',
