@@ -2203,7 +2203,7 @@ document.addEventListener("DOMContentLoaded", async () => {
             btn.className = 'dropdown-item d-flex align-items-center gap-2 py-2 fw-semibold small';
             btn.style.cursor = 'pointer';
 
-            if (/Xuất DS Phản biện|Xuất DS Hội đồng|Xuất Hồ sơ HĐ/i.test(text)) {
+            if (/Xuất DS Phản biện|Xuất DS Hội đồng|Xuất Hồ sơ HĐ|Hồ sơ theo Hội đồng/i.test(text)) {
                 slotHd.appendChild(btn);
             } else if (/Phiếu GVHD|Phiếu GVPB/i.test(text)) {
                 slotGv.appendChild(btn);
@@ -2211,6 +2211,23 @@ document.addEventListener("DOMContentLoaded", async () => {
                 slotSummary.appendChild(btn);
             }
         });
+
+        // Đảm bảo nút "🏛️ Hồ sơ theo Hội đồng" luôn có mặt ở cuối nhóm HỒ SƠ HỘI ĐỒNG & PHẢN BIỆN
+        let bundleBtn = slotHd.querySelector('#btnOpenHoidongBundleModal') || document.getElementById('btnOpenHoidongBundleModal');
+        if (!bundleBtn) {
+            bundleBtn = document.createElement('button');
+            bundleBtn.type = 'button';
+            bundleBtn.id = 'btnOpenHoidongBundleModal';
+            bundleBtn.textContent = '🏛️ Hồ sơ theo Hội đồng';
+        }
+        bundleBtn.className = 'dropdown-item d-flex align-items-center gap-2 py-2 fw-semibold small';
+        bundleBtn.style.cursor = 'pointer';
+        bundleBtn.onclick = () => {
+            if (window.HoidongBundleExportModule) {
+                window.HoidongBundleExportModule.open();
+            }
+        };
+        slotHd.appendChild(bundleBtn);
 
         actionBar.appendChild(dropupWrap);
     }
