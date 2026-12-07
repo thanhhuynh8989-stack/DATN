@@ -2134,7 +2134,10 @@ document.addEventListener("DOMContentLoaded", async () => {
     // Tích hợp module xuất Hồ sơ & Bảng điểm theo từng Hội đồng (chia folder -> nén .ZIP)
     if (window.HoidongBundleExportModule) {
         window.HoidongBundleExportModule.init({
-            getExportRows: () => (typeof collectExportData === 'function' ? collectExportData() : []),
+            getExportRows: () => {
+                const meta = typeof getGeneralInfo === 'function' ? getGeneralInfo() : {};
+                return typeof collectExportData === 'function' ? collectExportData(meta) : [];
+            },
             getSessionMeta: () => (typeof getGeneralInfo === 'function' ? getGeneralInfo() : {}),
             buildReportWorkbook: buildExcelReportWorkbook,
             getTemplates: () => templates
