@@ -471,24 +471,55 @@ export async function createCloudSession(gasUrl, sessionId, pin, email) {
 
 export async function loadCloudSession(gasUrl, sessionId, pin, otp = '') {
     clearCloudAutoSaveTimer();
-    return await callGasApi(gasUrl, {
+    const res = await callGasApi(gasUrl, {
         action: 'load',
         sessionId,
         pin,
         otp
     });
-}
 
-export async function saveCloudHoiDong(gasUrl, sessionId, pin, otp) {
-    const { summary, payload } = serializeCurrentSession();
-    return await callGasApi(gasUrl, {
-        action: 'save_hd',
-        sessionId,
-        pin,
-        otp,
-        summary,
-        payload
-    });
+    if (!res || typeof res !== 'object') {
+        throw new Error('Dữ liệu trả về từ Google Apps Script rỗng hoặc không hợp lệ.');
+    }
+
+    // Nếu GAS báo lỗi (sai PIN, không tìm thấy phiên...) thì dừng ngay và báo rõ lý do
+    if (res.ok === false) {
+        throw new Error(res.message || 'Không thể tải phiên làm việc từ Cloud.');
+    }
+
+    // Giải mã nếu payload bị lưu dạng chuỗi JSON
+    let payload = res.payload ?? res.data ?? {};
+    if (typeof payload === 'string') {
+        try {
+            payload = JSON.parse(payload);
+        } catch {
+            payload = {};
+        }
+    }
+
+    // Ép toàn bộ các trường mảng phổ biến về [] để tránh tuyệt đối lỗi "undefined is not iterable" ở main.js
+    const safePayload = {
+        ...payload,
+        setup: payload.setup || {},
+        nganhs: Array.isArray(payload.nganhs) ? payload.nganhs : [],
+        selectedNganhs: Array.isArray(payload.selectedNganhs) ? payload.selectedNganhs : [],
+        poolSV: Array.isArray(payload.poolSV) ? payload.poolSV : [],
+        poolGV: Array.isArray(payload.poolGV) ? payload.poolGV : [],
+        hoidongs: Array.isArray(payload.hoidongs)
+            ? payload.hoidongs.map(hd => ({
+                ...hd,
+                sinhViens: Array.isArray(hd?.sinhViens) ? hd.sinhViens : []
+            }))
+            : [],
+        studentScores: (payload.studentScores && typeof payload.studentScores === 'object') ? payload.studentScores : {},
+        customTemplates: (payload.customTemplates && typeof payload.customTemplates === 'object') ? payload.customTemplates : {}
+    };
+
+    return {
+        ...res,
+        ok: true,
+        payload: safePayload
+    };
 }
 
 export async function toggleCloudHDLock(gasUrl, sessionId, pin, otp, isHDLocked) {
