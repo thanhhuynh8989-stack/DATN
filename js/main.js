@@ -2207,7 +2207,7 @@ document.addEventListener("DOMContentLoaded", async () => {
             bundleBtn = document.createElement('button');
             bundleBtn.type = 'button';
             bundleBtn.id = 'btnOpenHoidongBundleModal';
-            bundleBtn.textContent = '🏛️ Hồ sơ theo Hội đồng';
+            bundleBtn.textContent = '🏛️ Hồ sơ theo Hội đồng (Chủ tịch, PB, Thư ký)';
         }
         bundleBtn.className = 'dropdown-item d-flex align-items-center gap-2 py-2 fw-semibold small';
         bundleBtn.style.cursor = 'pointer';
