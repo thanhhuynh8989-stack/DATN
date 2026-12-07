@@ -503,32 +503,41 @@
     // 3. GIAO DIỆN MODAL & NÚT BẤM TRONG MENU "📥 Xuất Hồ sơ & Thống kê"
     // =========================================================================
     function mountTriggerButton() {
-        if (document.getElementById('btnOpenHoidongBundleModal')) return true;
-
-        // 1. Ưu tiên chèn vào nhóm #menu-slot-hd bên trong Dropdown "📥 Xuất Hồ sơ & Thống kê"
         const menuSlotHd = document.getElementById('menu-slot-hd');
+        let btn = document.getElementById('btnOpenHoidongBundleModal');
+
+        // Nếu Dropdown menu đã sẵn sàng: đưa nút vào đúng nhóm HỒ SƠ HỘI ĐỒNG & PHẢN BIỆN
         if (menuSlotHd) {
-            menuSlotHd.insertAdjacentHTML('beforeend', `
-                <button type="button" id="btnOpenHoidongBundleModal"
-                        class="dropdown-item d-flex align-items-center gap-2 py-2 fw-semibold small"
-                        style="cursor: pointer;">
-                    🏛️ Hồ sơ theo Hội đồng (Gộp Phiếu + Bảng điểm)
-                </button>`);
-            document.getElementById('btnOpenHoidongBundleModal').addEventListener('click', openModal);
+            if (!btn) {
+                menuSlotHd.insertAdjacentHTML('beforeend', `
+                    <button type="button" id="btnOpenHoidongBundleModal"
+                            class="dropdown-item d-flex align-items-center gap-2 py-2 fw-semibold small"
+                            style="cursor: pointer;">
+                        🏛️ Hồ sơ theo Hội đồng
+                    </button>`);
+                btn = document.getElementById('btnOpenHoidongBundleModal');
+                if (btn) btn.addEventListener('click', openModal);
+            } else if (btn.parentElement !== menuSlotHd) {
+                btn.className = 'dropdown-item d-flex align-items-center gap-2 py-2 fw-semibold small';
+                btn.style.cursor = 'pointer';
+                menuSlotHd.appendChild(btn);
+            }
             return true;
         }
 
-        // 2. Fallback: gắn vào thanh tác vụ nếu dropdown chưa được dựng
-        const refBtn = Array.from(document.querySelectorAll('button')).find(
-            b => /Xuất Hồ sơ HĐ|Xuất DS Hội đồng|Nhập điểm chấm/i.test(b.textContent || '')
-        );
-        if (refBtn && refBtn.parentElement) {
-            refBtn.parentElement.insertAdjacentHTML('beforeend', `
-                <button type="button" id="btnOpenHoidongBundleModal" class="btn btn-outline-dark btn-sm fw-bold">
-                    🏛️ Hồ sơ theo Hội đồng
-                </button>`);
-            document.getElementById('btnOpenHoidongBundleModal').addEventListener('click', openModal);
-            return true;
+        // Nếu menu Dropdown chưa dựng (chạy trước 150ms): gắn tạm vào thanh tác vụ để không bị sót
+        if (!btn) {
+            const refBtn = Array.from(document.querySelectorAll('button')).find(
+                b => /Xuất Hồ sơ HĐ|Xuất DS Hội đồng|Nhập điểm chấm/i.test(b.textContent || '')
+            );
+            if (refBtn && refBtn.parentElement) {
+                refBtn.parentElement.insertAdjacentHTML('beforeend', `
+                    <button type="button" id="btnOpenHoidongBundleModal" class="btn btn-outline-dark btn-sm fw-bold">
+                        🏛️ Hồ sơ theo Hội đồng
+                    </button>`);
+                btn = document.getElementById('btnOpenHoidongBundleModal');
+                if (btn) btn.addEventListener('click', openModal);
+            }
         }
         return false;
     }
