@@ -429,11 +429,20 @@ export function restoreSessionFromPayload(payload) {
 
 // --- CÁC HÀM GỌI API GOOGLE APPS SCRIPT (KIỂM TRA HTTP & JSON AN TOÀN) ---
 async function callGasApi(gasUrl, bodyObj) {
-    const res = await fetch(gasUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify(bodyObj)
-    });
+    let res;
+    try {
+        res = await fetch(gasUrl, {
+            method: 'POST',
+            redirect: 'follow',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify(bodyObj)
+        });
+    } catch (networkErr) {
+        throw new Error(
+            'Không thể kết nối tới Google Apps Script (Failed to fetch). ' +
+            'Hãy kiểm tra kết nối mạng và đảm bảo Web App GAS đã Deploy với quyền "Anyone (Bất kỳ ai)".'
+        );
+    }
 
     if (!res.ok) {
         throw new Error(`Máy chủ GAS phản hồi mã lỗi HTTP ${res.status}`);
@@ -443,7 +452,7 @@ async function callGasApi(gasUrl, bodyObj) {
     try {
         return JSON.parse(rawText);
     } catch {
-        throw new Error('Phản hồi từ Google Apps Script không đúng định dạng JSON (kiểm tra lại URL Web App hoặc quyền truy cập Everyone).');
+        throw new Error('GAS trả về HTML thay vì JSON (kiểm tra tab Executions trong GAS để xem lỗi code backend).');
     }
 }
 
