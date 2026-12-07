@@ -1367,6 +1367,7 @@ function bindCloudSessionEvents() {
                 showCloudStatus(`❌ ${res.message}`, "danger");
             }
         } catch (err) {
+            console.error('Lỗi chi tiết khi tải phiên:', err);
             showCloudStatus(`❌ Lỗi kết nối GAS: ${err.message}`, "danger");
         }
     });
