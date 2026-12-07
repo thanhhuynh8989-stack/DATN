@@ -158,8 +158,11 @@ function cleanLocationField(val) {
 }
 
 // 1. WORKBOOK BẢNG ĐIỂM TỔNG HỢP
-// - Đủ (Giờ + Ngày + Phòng + Cơ sở): gom chung 1 sheet theo Buổi + Ngày + Phòng + Cơ sở (lấy giờ sớm nhất)
-// - Thiếu bất kỳ yếu tố nào (Giờ hoặc Ngày hoặc Phòng hoặc Cơ sở): tách riêng mỗi Hội đồng 1 sheet
+// Quy tắc gom nhóm:
+// - Đã có Giờ (xác định được Buổi) + Ngày: gom chung 1 sheet nếu giống nhau đồng thời cả 4 yếu tố:
+//   (Buổi, Ngày, Phòng, Cơ sở) — kể cả khi Phòng và/hoặc Cơ sở cùng để trống ("")!
+// - Nếu khác bất kỳ yếu tố nào trong 4 yếu tố trên (VD: cùng giờ + ngày, cùng trống phòng nhưng khác cơ sở) -> tách sheet riêng.
+// - Nếu chưa có Giờ hoặc chưa có Ngày (chưa xếp lịch) -> tách riêng mỗi Hội đồng 1 sheet.
 export async function buildExcelReportWorkbook(exportData, meta = {}) {
     const workbook = new ExcelJS.Workbook();
     const sheetsMap = {};
@@ -176,20 +179,25 @@ export async function buildExcelReportWorkbook(exportData, meta = {}) {
         const coSoClean = cleanLocationField(item.dia_diem);
         const hdKey = String(item.so_hd || 'HĐ').trim();
 
-        const hasFullSchedule = Boolean(parsedTime && period && ngayNorm && phongClean && coSoClean);
+        // Chỉ cần có Giờ (để biết Buổi) và Ngày là đủ điều kiện so sánh gom nhóm 4 yếu tố (Buổi + Ngày + Phòng + Cơ sở)
+        const hasDateAndSession = Boolean(parsedTime && period && ngayNorm);
 
-        // Nếu đủ 4 yếu tố: gom theo Buổi + Ngày + Phòng + Cơ sở
-        // Nếu thiếu bất kỳ yếu tố nào: tách riêng sheet theo từng Hội đồng
-        const groupKey = hasFullSchedule
-            ? `MERGED__${period.code}__${ngayNorm}__${phongClean.toLowerCase()}__${coSoClean.toLowerCase()}`
-            : `SINGLE_HD__${hdKey}`;
+        const groupKey = hasDateAndSession
+            ? [
+                'SCHEDULED',
+                period.code,
+                ngayNorm,
+                phongClean.toLowerCase(), // "" nếu trống -> hai HĐ cùng trống phòng sẽ khớp nhau
+                coSoClean.toLowerCase()   // "" nếu trống -> hai HĐ cùng trống cơ sở sẽ khớp nhau; khác cơ sở sẽ tách riêng
+            ].join('||')
+            : `UNSCHEDULED_HD||${hdKey}`;
 
         if (!sheetsMap[groupKey]) {
             let rawSheetName = '';
-            if (hasFullSchedule) {
+            if (hasDateAndSession) {
                 const datePart = ngayNorm.slice(0, 5).replace(/\//g, '-');
-                const roomPart = `P${toSafeExcelSheetPart(phongClean)}`;
-                const locPart = toSafeExcelSheetPart(coSoClean);
+                const roomPart = phongClean ? `P${toSafeExcelSheetPart(phongClean)}` : 'PTrong';
+                const locPart = coSoClean ? toSafeExcelSheetPart(coSoClean) : 'CSTrong';
                 rawSheetName = `${period.code}_${datePart}_${roomPart}_${locPart}`;
             } else {
                 const hdNumMatch = hdKey.match(/\d+/);
@@ -202,7 +210,7 @@ export async function buildExcelReportWorkbook(exportData, meta = {}) {
 
             sheetsMap[groupKey] = {
                 sheetName: uniqueSheetName,
-                isMerged: hasFullSchedule,
+                isScheduled: hasDateAndSession,
                 periodOrder: period ? period.order : 9,
                 ngaySortKey: ngayNorm ? ngayNorm.split('/').reverse().join('') : '99999999',
                 hdSortKey: hdKey,
@@ -218,14 +226,12 @@ export async function buildExcelReportWorkbook(exportData, meta = {}) {
 
         const bucket = sheetsMap[groupKey];
 
+        // Lấy giờ bắt đầu sớm nhất trong toàn bộ buổi của sheet này
         if (parsedTime) {
             if (!bucket.minTimeObj || parsedTime.totalMins < bucket.minTimeObj.totalMins) {
                 bucket.minTimeObj = parsedTime;
             }
         }
-        if (!bucket.ngay && ngayNorm) bucket.ngay = ngayNorm;
-        if (!bucket.phong && phongClean) bucket.phong = phongClean;
-        if (!bucket.diaDiem && coSoClean) bucket.diaDiem = coSoClean;
 
         normalizeMultiNganhLines(item.nganh, '').forEach(ng => {
             const up = ng.toUpperCase();
@@ -256,7 +262,7 @@ export async function buildExcelReportWorkbook(exportData, meta = {}) {
     const uniName = (admCfg.universityName || 'ĐẠI HỌC DUY TÂN').toUpperCase();
     const schoolName = (admCfg.schoolName || 'TRƯỜNG CÔNG NGHỆ VÀ KỸ THUẬT').toUpperCase();
 
-    // Sắp xếp: Sheet đã xếp lịch đầy đủ lên trước (theo Ngày -> Buổi -> Giờ), các HĐ thiếu thông tin xếp theo số HĐ
+    // Sắp xếp thứ tự các sheet: Ngày tăng dần -> Sáng/Chiều/Tối -> Giờ sớm nhất -> Số HĐ
     const sortedSheetKeys = Object.keys(sheetsMap).sort((a, b) => {
         const sA = sheetsMap[a];
         const sB = sheetsMap[b];
@@ -273,7 +279,9 @@ export async function buildExcelReportWorkbook(exportData, meta = {}) {
         const ws = workbook.addWorksheet(sheetData.sheetName, { views: [{ showGridLines: true }] });
         let currentRow = 1;
 
+        // =========================================================================
         // 1. HEADER CHUNG (DÒNG 1 -> 5)
+        // =========================================================================
         ws.mergeCells(`A${currentRow}:C${currentRow + 2}`);
         const schoolHeaderCell = ws.getCell(`A${currentRow}`);
         schoolHeaderCell.value = `BỘ GIÁO DỤC VÀ ĐÀO TẠO\n${uniName}\n${schoolName}`;
@@ -326,7 +334,9 @@ export async function buildExcelReportWorkbook(exportData, meta = {}) {
 
         currentRow += 6;
 
+        // =========================================================================
         // 2. TIÊU ĐỀ CỘT BẢNG (DÒNG 7 & 8)
+        // =========================================================================
         const hRow1 = currentRow;
         const hRow2 = currentRow + 1;
 
@@ -382,7 +392,9 @@ export async function buildExcelReportWorkbook(exportData, meta = {}) {
             return String(hA.soHD || '').localeCompare(String(hB.soHD || ''), 'vi', { numeric: true });
         });
 
+        // =========================================================================
         // 3. DỮ LIỆU SINH VIÊN & THÀNH VIÊN HỘI ĐỒNG
+        // =========================================================================
         sortedHdKeys.forEach((hdKey) => {
             const grp = sheetData.hoidongs[hdKey];
             const startStudentRow = currentRow;
@@ -494,7 +506,9 @@ export async function buildExcelReportWorkbook(exportData, meta = {}) {
             }
         });
 
+        // =========================================================================
         // 4. FOOTER CHỮ KÝ
+        // =========================================================================
         currentRow += 1;
         ws.mergeCells(`L${currentRow}:O${currentRow}`);
         ws.getCell(`L${currentRow}`).value = `Đà Nẵng, ngày ..... tháng .... năm .......`;
