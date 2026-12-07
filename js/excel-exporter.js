@@ -330,7 +330,7 @@ export async function buildExcelReportWorkbook(exportData, meta = {}) {
                     ? Number((hdScores.reduce((a, b) => a + b, 0) / hdScores.length).toFixed(1))
                     : null;
                 const finalTongKet = (diemGVHD !== null && avgHD !== null)
-                    ? Number((diemGVHD * 0.3 + avgHD * 0.7).toFixed(1))
+                    ? ((diemGVHD < 5.5 || avgHD < 5.5) ? 0 : Number((diemGVHD * 0.3 + avgHD * 0.7).toFixed(1)))
                     : null;
 
                 ws.getCell(`K${startR}`).value = {
@@ -338,7 +338,7 @@ export async function buildExcelReportWorkbook(exportData, meta = {}) {
                     result: avgHD !== null ? avgHD : undefined
                 };
                 ws.getCell(`L${startR}`).value = {
-                    formula: `IF(AND(ISNUMBER(F${startR}), ISNUMBER(K${startR})), ROUND(F${startR}*0.3 + K${startR}*0.7, 1), "")`,
+                    formula: `IF(AND(ISNUMBER(F${startR}), ISNUMBER(K${startR})), IF(OR(F${startR}<5.5, K${startR}<5.5), 0, ROUND(F${startR}*0.3 + K${startR}*0.7, 1)), "")`,
                     result: finalTongKet !== null ? finalTongKet : undefined
                 };
 
