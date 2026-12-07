@@ -226,6 +226,23 @@
             return '';
         };
 
+        // Tách chuỗi ngày (yyyy-mm-dd hoặc dd-mm-yyyy) và ghép lại chuẩn dd/mm/yyyy
+        const formatToVnDate = (raw) => {
+            const s = String(raw ?? '').trim();
+            if (!s) return '';
+            const isoMatch = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:\b|T|\s)/);
+            if (isoMatch) {
+                const [, yyyy, mm, dd] = isoMatch;
+                return `${dd.padStart(2, '0')}/${mm.padStart(2, '0')}/${yyyy}`;
+            }
+            const vnMatch = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+            if (vnMatch) {
+                const [, dd, mm, yyyy] = vnMatch;
+                return `${dd.padStart(2, '0')}/${mm.padStart(2, '0')}/${yyyy}`;
+            }
+            return s;
+        };
+
         // Lấy danh sách Ngành từ dropdown chọn ngành hoặc từ thuộc tính nganh của SV trong Hội đồng
         const checkedNganhs = Array.from(document.querySelectorAll('#nganhDropdownMenu input[type="checkbox"]:checked'))
             .map(cb => cb.value || cb.parentElement?.textContent?.trim())
@@ -237,6 +254,10 @@
             || (checkedNganhs.length > 0 ? checkedNganhs.join('\n') : svNganhs.join('\n'));
 
         const firstSv = councilStudents[0] || {};
+        const rawNgayKy = (meta && (meta.ngayKyQD || meta.ngayKy))
+            || firstSv.ngay_ky || firstSv.ngayKyQD
+            || findInputValueByHints(['ngayKyInput', 'ngayKyQdInput', 'inputNgayKyQD', 'ngay-ky-input'], /ngày\s*ký/i);
+
         const resolvedMeta = {
             ...meta,
             nganh: resolvedNganh,
@@ -249,9 +270,7 @@
             soQD: (meta && meta.soQD)
                 || firstSv.so_qd || firstSv.soQD
                 || findInputValueByHints(['soQdInput', 'inputSoQD', 'soQDInput', 'so-qd-input'], /số\s*qđ|quyết\s*định/i),
-            ngayKyQD: (meta && (meta.ngayKyQD || meta.ngayKy))
-                || firstSv.ngay_ky || firstSv.ngayKyQD
-                || findInputValueByHints(['ngayKyInput', 'ngayKyQdInput', 'inputNgayKyQD', 'ngay-ky-input'], /ngày\s*ký/i)
+            ngayKyQD: formatToVnDate(rawNgayKy)
         };
 
         const cleanedData = councilStudents.map(item => ({
