@@ -203,6 +203,35 @@
             throw new Error('Chưa truyền hàm buildExcelReportWorkbook vào HoidongBundleExportModule.');
         }
 
+        // Bổ sung thông tin chung từ các ô input trên giao diện nếu meta truyền vào bị trống
+        const getVal = (...ids) => {
+            for (const id of ids) {
+                const el = document.getElementById(id);
+                if (el && String(el.value || '').trim()) return String(el.value).trim();
+            }
+            return '';
+        };
+
+        // Lấy danh sách Ngành từ dropdown chọn ngành hoặc từ thuộc tính nganh của SV trong Hội đồng
+        const checkedNganhs = Array.from(document.querySelectorAll('#nganhDropdownMenu input[type="checkbox"]:checked'))
+            .map(cb => cb.value || cb.parentElement?.textContent?.trim())
+            .filter(Boolean);
+        const svNganhs = Array.from(new Set(
+            councilStudents.map(s => String(s.nganh || '').trim()).filter(Boolean)
+        ));
+        const resolvedNganh = (meta && meta.nganh)
+            || (checkedNganhs.length > 0 ? checkedNganhs.join('\n') : svNganhs.join('\n'));
+
+        const firstSv = councilStudents[0] || {};
+        const resolvedMeta = {
+            ...meta,
+            nganh: resolvedNganh,
+            dotThang: (meta && (meta.dotThang || meta.dot)) || firstSv.dot || getVal('dotInput', 'dotThangInput', 'inputDot'),
+            namCham: (meta && (meta.namCham || meta.nam)) || firstSv.nam || getVal('namInput', 'namChamInput', 'inputNam'),
+            soQD: (meta && meta.soQD) || firstSv.so_qd || getVal('soQdInput', 'inputSoQD', 'soQDInput'),
+            ngayKyQD: (meta && (meta.ngayKyQD || meta.ngayKy)) || firstSv.ngay_ky || getVal('ngayKyInput', 'ngayKyQdInput', 'inputNgayKyQD')
+        };
+
         const cleanedData = councilStudents.map(item => ({
             ...item,
             ngay: '',
@@ -216,7 +245,7 @@
             diem_chu: ''
         }));
 
-        const wb = await config.buildReportWorkbook(cleanedData, meta);
+        const wb = await config.buildReportWorkbook(cleanedData, resolvedMeta);
         if (wb.worksheets.length > 0) {
             const cleanSheetName = String(councilStudents[0]?.so_hd || 'Bang_Diem_HD')
                 .replace(/[\\/*?:[\]]/g, '_')
