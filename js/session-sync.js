@@ -298,22 +298,44 @@ export function restoreSessionFromPayload(payload) {
         const nganhSel = document.getElementById('nganh-select');
 
         if (khoaSel && s.khoa) {
-            if (!Array.from(khoaSel.options).some(opt => opt.value === s.khoa)) {
+            if (khoaSel.options && !Array.from(khoaSel.options).some(opt => opt.value === s.khoa)) {
                 khoaSel.insertAdjacentHTML('beforeend', `<option value="${s.khoa}">${s.khoa}</option>`);
             }
             khoaSel.value = s.khoa;
             khoaSel.dispatchEvent(new Event('change'));
         }
 
-        if (nganhSel && s.nganh) {
-            const matchedOpt = Array.from(nganhSel.options).find(
-                opt => opt.value === s.nganh || opt.textContent.toLowerCase().includes(s.nganh.toLowerCase())
-            );
-            if (matchedOpt) {
-                nganhSel.value = matchedOpt.value;
-            } else {
-                nganhSel.insertAdjacentHTML('beforeend', `<option value="${s.nganh}">${s.nganh}</option>`);
+        if (s.nganh) {
+            // 1. Trường hợp #nganh-select là thẻ <select> truyền thống
+            if (nganhSel && nganhSel.options) {
+                const matchedOpt = Array.from(nganhSel.options).find(
+                    opt => opt.value === s.nganh || opt.textContent.toLowerCase().includes(s.nganh.toLowerCase())
+                );
+                if (matchedOpt) {
+                    nganhSel.value = matchedOpt.value;
+                } else {
+                    nganhSel.insertAdjacentHTML('beforeend', `<option value="${s.nganh}">${s.nganh}</option>`);
+                    nganhSel.value = s.nganh;
+                }
+            } else if (nganhSel && 'value' in nganhSel) {
                 nganhSel.value = s.nganh;
+            }
+
+            // 2. Trường hợp giao diện dùng Dropdown chọn nhiều ngành (#nganhDropdownMenu)
+            const nganhList = Array.isArray(payload.selectedNganhs) && payload.selectedNganhs.length > 0
+                ? payload.selectedNganhs
+                : String(s.nganh).split(/[\n,;]+/).map(x => x.trim()).filter(Boolean);
+
+            const nganhCheckboxes = document.querySelectorAll('#nganhDropdownMenu input[type="checkbox"]');
+            if (nganhCheckboxes.length > 0 && nganhList.length > 0) {
+                nganhCheckboxes.forEach(cb => {
+                    const labelText = (cb.value || cb.parentElement?.textContent || '').trim().toLowerCase();
+                    const isMatched = nganhList.some(n => labelText.includes(n.toLowerCase()));
+                    if (cb.checked !== isMatched) {
+                        cb.checked = isMatched;
+                        cb.dispatchEvent(new Event('change', { bubbles: true }));
+                    }
+                });
             }
         }
 
