@@ -155,7 +155,7 @@
                 STT_HOI_DONG: String(sttTrongHD),
                 NGÀY__BẢO_VỆ: blankDateDots,
                 NGÀY_BẢO_VỆ: blankDateDots,
-                GIỜ: '',
+                GIỜ: '.... giờ .....',
                 ĐỊA_ĐIỂM: 'Phòng ............, cơ sở ..............................',
                 Chủ_tịch: data.chu_tich || '',
                 Phản_biện: data.phan_bien || '',
