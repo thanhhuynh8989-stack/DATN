@@ -75,6 +75,25 @@ function buildExcelVietnameseScoreFormula(scoreCellRef) {
     return `IF(ISNUMBER(${scoreCellRef}), INDEX(${wordsArr}, ${intPartExpr}+1) & " phẩy " & INDEX(${decWordsArr}, ${decPartExpr}+1), "")`;
 }
 
+// Chuẩn hóa ngày tháng về định dạng dd/mm/yyyy (VD: "2026-12-24" -> "24/12/2026")
+function formatDateDDMMYYYY(rawDate) {
+    const str = String(rawDate ?? '').trim();
+    if (!str) return '';
+    // Dạng ISO yyyy-mm-dd hoặc yyyy/mm/dd (có thể kèm giờ phía sau)
+    const isoMatch = str.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:\b|T|\s)/);
+    if (isoMatch) {
+        const [, yyyy, mm, dd] = isoMatch;
+        return `${dd.padStart(2, '0')}/${mm.padStart(2, '0')}/${yyyy}`;
+    }
+    // Dạng dd-mm-yyyy hoặc dd/mm/yyyy
+    const vnMatch = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+    if (vnMatch) {
+        const [, dd, mm, yyyy] = vnMatch;
+        return `${dd.padStart(2, '0')}/${mm.padStart(2, '0')}/${yyyy}`;
+    }
+    return str;
+}
+
 // 1. WORKBOOK BẢNG ĐIỂM TỔNG HỢP (TÁCH SHEET THEO BUỔI + PHÒNG + CƠ SỞ)
 export async function buildExcelReportWorkbook(exportData, meta = {}) {
     const workbook = new ExcelJS.Workbook();
@@ -174,7 +193,7 @@ export async function buildExcelReportWorkbook(exportData, meta = {}) {
         const dotThangStr = (meta.dotThang || '').trim() || '......';
         const namChamStr = (meta.namCham || '').trim() || '........';
         const soQDStr = (meta.soQD || '').trim() || DOTS;
-        const ngayKyQDStr = (meta.ngayKyQD || '').trim() || '................';
+        const ngayKyQDStr = formatDateDDMMYYYY(meta.ngayKyQD) || '................';
 
         ws.getCell(`D${currentRow+2}`).value = `Đợt:            Tháng ${dotThangStr}`;
         ws.getCell(`D${currentRow+2}`).font = { name: 'Times New Roman', size: 11, bold: true };
@@ -776,7 +795,7 @@ export async function buildPhanBienWorkbook(exportData, meta = {}) {
     );
 
     const soQD = (meta.soQD || '').trim() || DOTS;
-    const ngayKy = (meta.ngayKyQD || '').trim() || DOTS;
+    const ngayKy = formatDateDDMMYYYY(meta.ngayKyQD) || DOTS;
     ws.mergeCells('B5:H5');
     ws.getCell('B5').value = `(Ban hành kèm theo Quyết định số : ${soQD} ngày ${ngayKy} của Giám đốc ${uniName})`;
     ws.getCell('B5').font = { name: 'Times New Roman', size: 11, italic: true };
