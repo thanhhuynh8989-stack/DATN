@@ -1,7 +1,7 @@
 // js/main.js (Phần 2/3)
 import { initGlobalSortables, createHoiDongBox, renderHoidongFromExcel } from './hoidong-manager.js';
 import { initCombinedImportWorkflow } from './combined-importer.js';
-import { exportExcelReport, exportDSHoiDongExcel, exportPhanBienExcel } from './excel-exporter.js';
+import { exportExcelReport, exportDSHoiDongExcel, exportPhanBienExcel, buildExcelReportWorkbook } from './excel-exporter.js';
 import {
     readExcelFile, parseSinhVienRows, parseGiangVienRows, parseHoiDongRows,
     loadDanhSachNganhSilently, danhMucNganh, findNganhInfoByLop
@@ -2134,24 +2134,10 @@ document.addEventListener("DOMContentLoaded", async () => {
     // Tích hợp module xuất Hồ sơ & Bảng điểm theo từng Hội đồng (chia folder -> nén .ZIP)
     if (window.HoidongBundleExportModule) {
         window.HoidongBundleExportModule.init({
-            masterFilePath: 'sample_files/DANH_SACH_SV_TOAN_TRUONG.xlsx',
-            getUploadedStudents: () => {
-                if (typeof allStudents !== 'undefined' && Array.isArray(allStudents)) return allStudents;
-                if (typeof state !== 'undefined' && Array.isArray(state.students)) return state.students;
-                if (typeof studentsData !== 'undefined' && Array.isArray(studentsData)) return studentsData;
-                return [];
-            },
-            getSelectedKhoa: () => {
-                const el = document.getElementById('khoaSelect') || document.getElementById('selectKhoa');
-                return el ? el.value : '';
-            },
-            getSelectedNganhText: () => {
-                const checked = Array.from(document.querySelectorAll('#nganhDropdownMenu input[type="checkbox"]:checked'))
-                    .map(cb => cb.value || cb.parentElement?.textContent?.trim())
-                    .filter(Boolean);
-                return checked.join(', ');
-            },
-            getSessionMeta: () => (typeof getGeneralInfo === 'function' ? getGeneralInfo() : {})
+            getExportRows: () => (typeof collectExportData === 'function' ? collectExportData() : []),
+            getSessionMeta: () => (typeof getGeneralInfo === 'function' ? getGeneralInfo() : {}),
+            buildReportWorkbook: buildExcelReportWorkbook,
+            getTemplates: () => templates
         });
     }
 
