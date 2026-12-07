@@ -97,7 +97,7 @@ export async function exportWordZIP(exportData, meta = {}) {
             NGÀY__BẢO_VỆ: data.ngay || '.... tháng ..... năm 20....',
             NGÀY_BẢO_VỆ: data.ngay || '.... tháng ..... năm 20....',
             GIỜ: data.gio || '..... giờ .....',
-            ĐỊA_ĐIỂM: `Phòng ${data.phong || ''}, cơ sở ${data.dia_diem || ''}`,
+            ĐỊA_ĐIỂM: `Phòng ${data.phong || '.........'}, cơ sở ${data.dia_diem || ''}`,
             Chủ_tịch: data.chu_tich || '',
             Phản_biện: data.phan_bien || '',
             Thư_ký: data.thu_ky || '',
