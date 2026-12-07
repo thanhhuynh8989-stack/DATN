@@ -94,63 +94,141 @@ function formatDateDDMMYYYY(rawDate) {
     return str;
 }
 
-// 1. WORKBOOK BẢNG ĐIỂM TỔNG HỢP (TÁCH SHEET THEO BUỔI + PHÒNG + CƠ SỞ)
+// Chuẩn hóa không dấu tiếng Việt & loại ký tự cấm của tên Sheet Excel (\ / ? * [ ] :)
+function toSafeExcelSheetPart(str) {
+    return String(str || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/g, 'd')
+        .replace(/Đ/g, 'D')
+        .replace(/[\\/?*\[\]:]/g, '-')
+        .replace(/[^a-zA-Z0-9_-]/g, '')
+        .trim();
+}
+
+// Tạo tên sheet duy nhất <= 31 ký tự chuẩn Excel
+function makeUniqueSheetName(baseName, usedNamesSet) {
+    const cleanBase = (baseName || 'BangDiem').substring(0, 31);
+    if (!usedNamesSet.has(cleanBase.toLowerCase())) {
+        usedNamesSet.add(cleanBase.toLowerCase());
+        return cleanBase;
+    }
+    let idx = 2;
+    while (true) {
+        const suffix = `_${idx}`;
+        const candidate = `${cleanBase.substring(0, 31 - suffix.length)}${suffix}`;
+        if (!usedNamesSet.has(candidate.toLowerCase())) {
+            usedNamesSet.add(candidate.toLowerCase());
+            return candidate;
+        }
+        idx++;
+    }
+}
+
+// Phân tích chuỗi giờ (VD: "07:30", "13h00", "7h30 - 11h30") thành số phút từ 00:00 & chuẩn HH:mm
+function parseTimeMinutes(rawTime) {
+    const str = String(rawTime || '').trim();
+    if (!str) return null;
+    const startPart = str.split(/[-–]/)[0].trim();
+    const match = startPart.match(/(\d{1,2})\s*[:hH]\s*(\d{1,2})?/);
+    if (!match) return null;
+    const hh = parseInt(match[1], 10);
+    const mm = parseInt(match[2] || '0', 10);
+    if (isNaN(hh) || isNaN(mm) || hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
+    return {
+        totalMins: hh * 60 + mm,
+        formatted: `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`
+    };
+}
+
+// Xác định Buổi dựa trên số phút chuẩn (Sáng < 12:00, Chiều 12:00 - 17:59, Tối >= 18:00)
+function detectSessionPeriod(rawTime) {
+    const parsed = parseTimeMinutes(rawTime);
+    if (!parsed) return { label: 'Sáng', code: 'Sang', order: 1 };
+    if (parsed.totalMins < 12 * 60) return { label: 'Sáng', code: 'Sang', order: 1 };
+    if (parsed.totalMins < 18 * 60) return { label: 'Chiều', code: 'Chieu', order: 2 };
+    return { label: 'Tối', code: 'Toi', order: 3 };
+}
+
+// 1. WORKBOOK BẢNG ĐIỂM TỔNG HỢP (TÁCH SHEET THEO BUỔI + NGÀY + PHÒNG + CƠ SỞ)
 export async function buildExcelReportWorkbook(exportData, meta = {}) {
     const workbook = new ExcelJS.Workbook();
     const sheetsMap = {};
+    const usedSheetNames = new Set();
     const DOTS = '..................................';
 
-    const getBuoi = (timeStr) => {
-        if (!timeStr) return "Sáng";
-        const cleanTime = String(timeStr).toLowerCase().replace('h', ':').trim();
-        const hour = parseInt(cleanTime.split(':')[0], 10);
-        if (isNaN(hour)) return "Sáng";
-        if (hour < 12) return "Sáng";
-        if (hour < 17) return "Chiều";
-        return "Tối";
-    };
-
     const metaNganhLines = normalizeMultiNganhLines(meta.nganh, '');
-    exportData.forEach(item => {
-        const buoi = getBuoi(item.gio);
-        const phong = item.phong || 'Phong';
-        const coSo = item.dia_diem || 'CoSo';
-        
-        const sheetNameClean = `${buoi}_P${grpKeyClean(phong)}_${grpKeyClean(coSo)}`.substring(0, 30);
 
-        if (!sheetsMap[sheetNameClean]) {
-            sheetsMap[sheetNameClean] = {
-                sheetName: sheetNameClean,
+    exportData.forEach(item => {
+        const period = detectSessionPeriod(item.gio);
+        const ngayNorm = formatDateDDMMYYYY(item.ngay); // Chuẩn dd/mm/yyyy
+        const phongRaw = String(item.phong || '').trim();
+        const coSoRaw = String(item.dia_diem || '').trim();
+
+        // Khóa gom nhóm đầy đủ: Buổi + Ngày + Phòng + Cơ sở (không bao giờ gộp nhầm khác ngày)
+        const groupKey = [
+            period.code,
+            ngayNorm || 'NO_DATE',
+            phongRaw.toLowerCase() || 'NO_ROOM',
+            coSoRaw.toLowerCase() || 'NO_LOC'
+        ].join('__');
+
+        if (!sheetsMap[groupKey]) {
+            // Tên sheet ngắn gọn, không chứa dấu '/', tối đa 31 ký tự: VD "Sang_20-12_P111_CS1"
+            const datePart = ngayNorm ? ngayNorm.slice(0, 5).replace(/\//g, '-') : 'ChuaNgay';
+            const roomPart = phongRaw ? `P${toSafeExcelSheetPart(phongRaw)}` : 'P';
+            const locPart = coSoRaw ? toSafeExcelSheetPart(coSoRaw) : 'CS';
+            const rawSheetName = `${period.code}_${datePart}_${roomPart}_${locPart}`;
+            const uniqueSheetName = makeUniqueSheetName(rawSheetName, usedSheetNames);
+
+            sheetsMap[groupKey] = {
+                sheetName: uniqueSheetName,
+                periodOrder: period.order,
+                ngaySortKey: ngayNorm ? ngayNorm.split('/').reverse().join('') : '99999999',
                 nganhSet: new Set(metaNganhLines.map(s => s.toUpperCase())),
                 nganhOrdered: metaNganhLines.map(s => s.toUpperCase()),
-                phong: item.phong,
-                ngay: item.ngay,
-                gio: item.gio,
-                diaDiem: item.dia_diem,
+                phong: phongRaw,
+                ngay: ngayNorm,
+                diaDiem: coSoRaw,
+                minTimeObj: null,
                 hoidongs: {}
             };
+        }
+
+        const bucket = sheetsMap[groupKey];
+
+        // Cập nhật giờ sớm nhất trong toàn bộ buổi của sheet này
+        const parsedTime = parseTimeMinutes(item.gio);
+        if (parsedTime) {
+            if (!bucket.minTimeObj || parsedTime.totalMins < bucket.minTimeObj.totalMins) {
+                bucket.minTimeObj = parsedTime;
+            }
         }
 
         // Bổ sung ngành của từng SV nếu chưa có trong danh sách ngành của sheet
         normalizeMultiNganhLines(item.nganh, '').forEach(ng => {
             const up = ng.toUpperCase();
-            if (!sheetsMap[sheetNameClean].nganhSet.has(up)) {
-                sheetsMap[sheetNameClean].nganhSet.add(up);
-                sheetsMap[sheetNameClean].nganhOrdered.push(up);
+            if (!bucket.nganhSet.has(up)) {
+                bucket.nganhSet.add(up);
+                bucket.nganhOrdered.push(up);
             }
         });
 
         const hdKey = item.so_hd || 'HĐ';
-        if (!sheetsMap[sheetNameClean].hoidongs[hdKey]) {
-            sheetsMap[sheetNameClean].hoidongs[hdKey] = {
+        if (!bucket.hoidongs[hdKey]) {
+            bucket.hoidongs[hdKey] = {
                 soHD: item.so_hd,
                 chuTich: item.chu_tich,
                 phanBien: item.phan_bien,
                 thuKy: item.thu_ky,
+                minTimeMins: parsedTime ? parsedTime.totalMins : 9999,
                 students: []
             };
+        } else if (parsedTime && parsedTime.totalMins < bucket.hoidongs[hdKey].minTimeMins) {
+            bucket.hoidongs[hdKey].minTimeMins = parsedTime.totalMins;
         }
-        sheetsMap[sheetNameClean].hoidongs[hdKey].students.push(item);
+
+        bucket.hoidongs[hdKey].students.push(item);
     });
 
     const thinBorder = { top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' } };
@@ -158,7 +236,18 @@ export async function buildExcelReportWorkbook(exportData, meta = {}) {
     const uniName = (admCfg.universityName || 'ĐẠI HỌC DUY TÂN').toUpperCase();
     const schoolName = (admCfg.schoolName || 'TRƯỜNG CÔNG NGHỆ VÀ KỸ THUẬT').toUpperCase();
 
-    Object.keys(sheetsMap).forEach(sheetKey => {
+    // Sắp xếp thứ tự các sheet theo Ngày -> Buổi (Sáng -> Chiều -> Tối) -> Giờ sớm nhất
+    const sortedSheetKeys = Object.keys(sheetsMap).sort((a, b) => {
+        const sA = sheetsMap[a];
+        const sB = sheetsMap[b];
+        if (sA.ngaySortKey !== sB.ngaySortKey) return sA.ngaySortKey.localeCompare(sB.ngaySortKey);
+        if (sA.periodOrder !== sB.periodOrder) return sA.periodOrder - sB.periodOrder;
+        const tA = sA.minTimeObj ? sA.minTimeObj.totalMins : 9999;
+        const tB = sB.minTimeObj ? sB.minTimeObj.totalMins : 9999;
+        return tA - tB;
+    });
+
+    sortedSheetKeys.forEach(sheetKey => {
         const sheetData = sheetsMap[sheetKey];
         const ws = workbook.addWorksheet(sheetData.sheetName, { views: [{ showGridLines: true }] });
         let currentRow = 1;
@@ -195,53 +284,27 @@ export async function buildExcelReportWorkbook(exportData, meta = {}) {
         const soQDStr = (meta.soQD || '').trim() || DOTS;
         const ngayKyQDStr = formatDateDDMMYYYY(meta.ngayKyQD) || '................';
 
-        ws.getCell(`D${currentRow+2}`).value = `Đợt:            Tháng ${dotThangStr}`;
-        ws.getCell(`D${currentRow+2}`).font = { name: 'Times New Roman', size: 11, bold: true };
-        ws.getCell(`F${currentRow+2}`).value = `Năm : ${namChamStr}`;
-        ws.getCell(`F${currentRow+2}`).font = { name: 'Times New Roman', size: 11, bold: true };
+        ws.getCell(`D${currentRow + 2}`).value = `Đợt:            Tháng ${dotThangStr}`;
+        ws.getCell(`D${currentRow + 2}`).font = { name: 'Times New Roman', size: 11, bold: true };
+        ws.getCell(`F${currentRow + 2}`).value = `Năm : ${namChamStr}`;
+        ws.getCell(`F${currentRow + 2}`).font = { name: 'Times New Roman', size: 11, bold: true };
 
-        ws.getCell(`D${currentRow+3}`).value = `Hội đồng bảo vệ kèm theo Quyết định số  ${soQDStr}`;
-        ws.getCell(`D${currentRow+3}`).font = { name: 'Times New Roman', size: 11, bold: true };
-        ws.getCell(`L${currentRow+3}`).value = `ký ngày    ${ngayKyQDStr}`;
-        ws.getCell(`L${currentRow+3}`).font = { name: 'Times New Roman', size: 11, bold: true };
+        ws.getCell(`D${currentRow + 3}`).value = `Hội đồng bảo vệ kèm theo Quyết định số  ${soQDStr}`;
+        ws.getCell(`D${currentRow + 3}`).font = { name: 'Times New Roman', size: 11, bold: true };
+        ws.getCell(`L${currentRow + 3}`).value = `ký ngày    ${ngayKyQDStr}`;
+        ws.getCell(`L${currentRow + 3}`).font = { name: 'Times New Roman', size: 11, bold: true };
 
-       const parseMinutes = (rawTime) => {
-            const str = String(rawTime || '').trim();
-            if (!str) return null;
-            const startPart = str.split(/[-–]/)[0].trim();
-            const match = startPart.match(/(\d{1,2})\s*[:hH]\s*(\d{1,2})?/);
-            if (!match) return null;
-            const hh = parseInt(match[1], 10);
-            const mm = parseInt(match[2] || '0', 10);
-            if (isNaN(hh) || isNaN(mm) || hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
-            return {
-                totalMins: hh * 60 + mm,
-                formatted: `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`
-            };
-        };
+        // Giờ lấy giờ sớm nhất của buổi + ngày chuẩn dd/mm/yyyy + phòng & cơ sở của đúng nhóm này
+        const gioStr = sheetData.minTimeObj ? sheetData.minTimeObj.formatted : '......';
+        const ngayStr = sheetData.ngay || '................';
+        const phongStr = sheetData.phong || '......';
+        const diaDiemStr = sheetData.diaDiem || DOTS;
 
-        const rawTimes = [
-            ...Object.values(sheetData.hoidongs).flatMap(h => h.students.map(s => s.gio)),
-            sheetData.gio
-        ].filter(Boolean);
+        ws.getCell(`D${currentRow + 4}`).value = `Thời gian:  ${gioStr} ngày ${ngayStr}`;
+        ws.getCell(`D${currentRow + 4}`).font = { name: 'Times New Roman', size: 11, bold: true };
 
-        const parsedTimes = rawTimes
-            .map(parseMinutes)
-            .filter(Boolean)
-            .sort((a, b) => a.totalMins - b.totalMins);
-
-        const gioStr = parsedTimes.length > 0
-            ? parsedTimes[0].formatted
-            : ((rawTimes[0] || '').trim() || '......');
-        const ngayStr = (sheetData.ngay || '').trim() || '................';
-        const phongStr = (sheetData.phong || '').trim() || '......';
-        const diaDiemStr = (sheetData.diaDiem || '').trim() || DOTS;
-
-        ws.getCell(`D${currentRow+4}`).value = `Thời gian:  ${gioStr} ngày ${ngayStr}`;
-        ws.getCell(`D${currentRow+4}`).font = { name: 'Times New Roman', size: 11, bold: true };
-
-        ws.getCell(`G${currentRow+4}`).value = `Địa điểm: Phòng ${phongStr}, cơ sở ${diaDiemStr}`;
-        ws.getCell(`G${currentRow+4}`).font = { name: 'Times New Roman', size: 11, bold: true };
+        ws.getCell(`G${currentRow + 4}`).value = `Địa điểm: Phòng ${phongStr}, cơ sở ${diaDiemStr}`;
+        ws.getCell(`G${currentRow + 4}`).font = { name: 'Times New Roman', size: 11, bold: true };
 
         currentRow += 6;
 
@@ -296,10 +359,18 @@ export async function buildExcelReportWorkbook(exportData, meta = {}) {
         currentRow += 2;
         let globalSvIdx = 1;
 
+        // Sắp xếp các Hội đồng trong cùng 1 buổi theo giờ thi tăng dần -> số Hội đồng
+        const sortedHdKeys = Object.keys(sheetData.hoidongs).sort((a, b) => {
+            const hA = sheetData.hoidongs[a];
+            const hB = sheetData.hoidongs[b];
+            if (hA.minTimeMins !== hB.minTimeMins) return hA.minTimeMins - hB.minTimeMins;
+            return String(hA.soHD || '').localeCompare(String(hB.soHD || ''), 'vi', { numeric: true });
+        });
+
         // =========================================================================
         // 3. GẮN LIÊN TIẾP DỮ LIỆU CÁC HỘI ĐỒNG TRONG CÙNG 1 SHEET
         // =========================================================================
-        Object.keys(sheetData.hoidongs).forEach((hdKey) => {
+        sortedHdKeys.forEach((hdKey) => {
             const grp = sheetData.hoidongs[hdKey];
             const startStudentRow = currentRow;
 
@@ -324,7 +395,6 @@ export async function buildExcelReportWorkbook(exportData, meta = {}) {
                 ws.getCell(`I${startR}`).value = '-';
                 ws.getCell(`J${startR}`).value = diemTK !== null ? diemTK : '';
 
-                // Tính giá trị thực tế ĐHĐ 70% và Điểm Tổng Kết 100% để sinh chữ chính xác cho cột CHỮ (cột M)
                 const hdScores = [diemCT, diemPB, diemTK].filter(v => v !== null);
                 const avgHD = hdScores.length > 0
                     ? Number((hdScores.reduce((a, b) => a + b, 0) / hdScores.length).toFixed(1))
@@ -342,17 +412,15 @@ export async function buildExcelReportWorkbook(exportData, meta = {}) {
                     result: finalTongKet !== null ? finalTongKet : undefined
                 };
 
-                // Cột CHỮ (cột M): ghi ra chữ giá trị ở cột SỐ nếu cột SỐ có điểm, ngược lại để trống
                 const precomputedWord = finalTongKet !== null
                     ? scoreToVietnameseWords(finalTongKet)
                     : (sv.diem_chu || undefined);
-                
+
                 ws.getCell(`M${startR}`).value = {
                     formula: buildExcelVietnameseScoreFormula(`L${startR}`),
                     result: precomputedWord
                 };
 
-                // Định dạng hiển thị 1 chữ số thập phân (0.0) cho các ô điểm số (F, G, H, J, K, L)
                 ['F', 'G', 'H', 'J', 'K', 'L'].forEach(colLetter => {
                     ws.getCell(`${colLetter}${startR}`).numFmt = '0.0';
                 });
@@ -365,10 +433,9 @@ export async function buildExcelReportWorkbook(exportData, meta = {}) {
                     for (let col = 1; col <= 13; col++) {
                         const cell = ws.getCell(r, col);
                         cell.border = thinBorder;
-                        cell.font = { name: 'Times New Roman', size: 10 };
+                        cell.font = { name: 'Times New Roman', size: 10, bold: false };
                         if (col === 3 || col === 5) {
                             cell.alignment = { horizontal: 'left', vertical: 'middle' };
-                            if (col === 3) cell.font = { name: 'Times New Roman', size: 10, bold: true };
                         } else {
                             cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: col === 13 };
                         }
@@ -574,7 +641,7 @@ export async function buildDSDBWorkbook(exportData, meta = {}) {
     ws.getRow(4).height = khoaListStr.length > 75 ? 48 : 34;
 
     ws.mergeCells('A5:J5');
-    const dotThangStr = meta.dotThang || '6';
+    const dotThangStr = meta.dotThang || '12';
     const namChamStr = meta.namCham || '2026';
     const cellSubTitle = ws.getCell('A5');
     cellSubTitle.value = `Thời gian bảo vệ: ngày .... tháng ${dotThangStr} năm ${namChamStr} tại Phòng ............. cơ sở ...................`;
@@ -699,10 +766,6 @@ export async function buildDSDBWorkbook(exportData, meta = {}) {
     ws.getColumn(10).width = 13;
 
     return { workbook, renumberLogs };
-}
-
-function grpKeyClean(str) {
-    return String(str || '').replace(/[^a-zA-Z0-9]/g, '');
 }
 
 // Xuất độc lập File 2: Danh sách Hội đồng đã lập (kèm thông báo gộp & đánh lại số)
