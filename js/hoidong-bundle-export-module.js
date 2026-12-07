@@ -1,30 +1,23 @@
 /**
- * MODULE ĐỘC LẬP: XUẤT HỒ SƠ THEO HỘI ĐỒNG (CHIA FOLDER TỪNG HỘI ĐỒNG -> NÉN .ZIP)
- * Trong mỗi folder Hội đồng gồm:
- *  1. File Word tổng hợp ghép theo từng SV có ngắt trang:
- *     [SV 1: 1_BIEN_BAN_BAO_VE_DATN -> ngắt trang -> 4_Phieu_Hoi_Dong] -> ngắt trang -> [SV 2: ...]
- *  2. File Excel Bảng điểm của Hội đồng đó (cùng cấu trúc/công thức với file (5) Xuất Bảng điểm,
- *     để trống phần Thời gian, Phòng/Cơ sở và để trống các cột điểm).
+ * MODULE ĐỘC LẬP: XUẤT HỒ SƠ & BẢNG ĐIỂM THEO TỪNG HỘI ĐỒNG (CHIA FOLDER -> NÉN .ZIP)
+ * - Không can thiệp vào excel-exporter.js và docx-exporter.js.
+ * - Gọi trực tiếp buildExcelReportWorkbook() để xuất Bảng điểm 1 sheet cho Hội đồng.
+ * - Nạp trực tiếp templates (bienBan, phieuHD) để render & ghép Word 2 tầng có ngắt trang.
  */
 (function (global) {
     'use strict';
 
-    const DEFAULT_MASTER_PATH = 'sample_files/DANH_SACH_SV_TOAN_TRUONG.xlsx';
-
     let config = {
-        masterFilePath: DEFAULT_MASTER_PATH,
-        getUploadedStudents: () => [],
-        getSelectedKhoa: () => '',
-        getSelectedNganhText: () => '',
+        getExportRows: () => [],
         getSessionMeta: () => ({}),
-        generateCustomCouncilScoreExcel: null
+        buildReportWorkbook: null,
+        getTemplates: () => ({})
     };
 
-    let cachedMasterMap = null;
     let currentCouncils = [];
     let selectedCouncilKeys = new Set();
 
-    function normalizeHeader(str) {
+    function normalizeKey(str) {
         return String(str || '').normalize('NFC').toUpperCase().replace(/\s+/g, ' ').trim();
     }
 
@@ -32,194 +25,68 @@
         return String(str || 'Hoi_Dong').replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, '_').trim();
     }
 
-    async function getMasterSchoolMap() {
-        if (cachedMasterMap) return cachedMasterMap;
-        try {
-            const res = await fetch(config.masterFilePath);
-            if (!res.ok) return new Map();
-            const buf = await res.arrayBuffer();
-            const wb = XLSX.read(buf, { type: 'array' });
-            const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: '' });
-
-            let hIdx = -1;
-            let col = { mssv: -1, hoTen: -1, merged: false, lop: -1, deTai: -1, gvhd: -1, khoa: -1 };
-            for (let r = 0; r < Math.min(rows.length, 15); r++) {
-                const row = rows[r].map(normalizeHeader);
-                const iM = row.findIndex(c => c === 'MSSV' || c === 'MÃ SV' || c === 'MÃ SỐ SV');
-                const iH = row.findIndex(c => c.includes('HỌ VÀ TÊN') || c.includes('HỌ TÊN'));
-                if (iM !== -1 && iH !== -1) {
-                    hIdx = r;
-                    col.mssv = iM;
-                    col.hoTen = iH;
-                    col.merged = (iH + 1 < row.length && row[iH + 1] === '');
-                    col.lop = row.findIndex(c => c === 'LỚP' || c.includes('MÃ LỚP'));
-                    col.deTai = row.findIndex(c => c.includes('ĐỀ TÀI'));
-                    col.gvhd = row.findIndex(c => c.includes('GV HƯỚNG DẪN') || c === 'GVHD');
-                    col.khoa = row.findIndex(c => c === 'KHOA');
-                    break;
-                }
-            }
-            if (hIdx === -1) return new Map();
-
-            const map = new Map();
-            for (let r = hIdx + 1; r < rows.length; r++) {
-                const row = rows[r];
-                const mssv = String(row[col.mssv] || '').trim();
-                if (!mssv || !/\d/.test(mssv)) continue;
-                const hoTen = `${String(row[col.hoTen] || '').trim()} ${col.merged ? String(row[col.hoTen + 1] || '').trim() : ''}`.replace(/\s+/g, ' ').trim();
-                map.set(mssv, {
-                    mssv,
-                    hoTen,
-                    lop: col.lop !== -1 ? String(row[col.lop] || '').trim() : '',
-                    deTai: col.deTai !== -1 ? String(row[col.deTai] || '').trim() : '',
-                    gvhd: col.gvhd !== -1 ? String(row[col.gvhd] || '').trim() : '',
-                    khoa: col.khoa !== -1 ? String(row[col.khoa] || '').trim() : ''
-                });
-            }
-            cachedMasterMap = map;
-            return map;
-        } catch (e) {
-            return new Map();
-        }
+    function escapeXml(str) {
+        return String(str ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&apos;');
     }
 
-    /**
-     * Quét tất cả khung Hội đồng đang có trên màn hình và gom nhóm các khung cùng Số/Tên Hội đồng
-     */
-    async function collectGroupedCouncilsFromDOM() {
-        const uploadedPool = config.getUploadedStudents() || [];
-        const uploadedMap = new Map(uploadedPool.map(s => [String(s.mssv || s.maSV || '').trim(), s]));
-        const masterMap = await getMasterSchoolMap();
-
-        const councilMap = new Map();
-        const boxes = document.querySelectorAll('.box-hoidong');
-
-        boxes.forEach((box, idx) => {
-            const headerInputs = Array.from(box.querySelectorAll('input[type="text"], input:not([type])'));
-            const rawSoHd = (headerInputs[0]?.value || '').trim() || `Hội đồng ${idx + 1}`;
-            const hdKey = normalizeHeader(rawSoHd);
-
-            const getMemberByRowLabel = (regex) => {
-                const rows = Array.from(box.querySelectorAll('.row, .d-flex, .mb-2, .mb-1, div'));
-                for (const row of rows) {
-                    if (row.children.length > 0 && row.children.length <= 4 && regex.test(row.textContent || '')) {
-                        const card = row.querySelector('.card-item');
-                        if (card) {
-                            return (card.getAttribute('data-name') || card.querySelector('.fw-bold, strong')?.textContent || card.textContent || '')
-                                .replace(/\(Mã:.*?\)/gi, '')
-                                .replace(/✕/g, '')
-                                .trim();
-                        }
-                    }
-                }
-                return '';
-            };
-
-            const chuTich = getMemberByRowLabel(/chủ tịch\s*:/i);
-            const phanBien = getMemberByRowLabel(/phản biện\s*:/i);
-            const thuKy = getMemberByRowLabel(/thư ký\s*:/i);
-
-            if (!councilMap.has(hdKey)) {
-                councilMap.set(hdKey, {
-                    key: hdKey,
-                    soHD: rawSoHd,
-                    chuTich,
-                    phanBien,
-                    thuKy,
-                    students: []
-                });
-            } else {
-                const existing = councilMap.get(hdKey);
-                if (!existing.chuTich && chuTich) existing.chuTich = chuTich;
-                if (!existing.phanBien && phanBien) existing.phanBien = phanBien;
-                if (!existing.thuKy && thuKy) existing.thuKy = thuKy;
-            }
-
-            const councilObj = councilMap.get(hdKey);
-            const seenInHd = new Set(councilObj.students.map(s => s.mssv));
-
-            box.querySelectorAll('.dropzone-sv .card-item').forEach(svEl => {
-                const mssvAttr = svEl.getAttribute('data-id') || svEl.getAttribute('data-mssv') || '';
-                const mssvMatch = mssvAttr || ((svEl.textContent || '').match(/\b\d{8,12}\b/) || [''])[0];
-                const mssv = String(mssvMatch).trim();
-                if (!mssv || seenInHd.has(mssv)) return;
-                seenInHd.add(mssv);
-
-                const up = uploadedMap.get(mssv) || {};
-                const ms = masterMap.get(mssv) || {};
-
-                councilObj.students.push({
-                    mssv,
-                    hoTen: (up.hoTen || up.hoTenSV || svEl.getAttribute('data-name') || ms.hoTen || '').trim(),
-                    lop: (up.lop || svEl.getAttribute('data-lop') || ms.lop || '').trim(),
-                    nganh: (up.nganh || ms.nganh || '').trim(),
-                    deTai: (up.deTai || up.tenDeTai || svEl.getAttribute('data-detai') || ms.deTai || '').trim(),
-                    gvhd: (up.gvhd || svEl.getAttribute('data-gvhd') || ms.gvhd || '').trim(),
-                    chuTich: councilObj.chuTich,
-                    phanBien: councilObj.phanBien,
-                    thuKy: councilObj.thuKy,
-                    hoiDong: rawSoHd
-                });
-            });
-        });
-
-        return Array.from(councilMap.values()).filter(hd => hd.students.length > 0);
+    function extractOnlyHoiDongNumber(rawSoHD) {
+        const s = String(rawSoHD || '').trim();
+        if (!s) return '';
+        const m = s.match(/(?:hội\s*đồng|hoi\s*dong|hđ|hd)?\s*(?:số|so|#|:|-|\.)?\s*(\d+[a-zA-Z0-9\-]*)/i);
+        return m && m[1] ? m[1].trim() : s;
     }
 
-    // =========================================================================
-    // 1. RENDER & GHÉP NHIỀU FILE DOCX CÓ NGẮT TRANG CHUẨN OOXML
-    // =========================================================================
-    async function getTemplateBuffer(customKey, fallbackPath) {
-        if (typeof customScoringTemplates !== 'undefined' && customScoringTemplates[customKey]) {
-            return customScoringTemplates[customKey];
-        }
-        if (typeof loadedTemplates !== 'undefined' && loadedTemplates[customKey]) {
-            return loadedTemplates[customKey];
-        }
-        if (window.appTemplates && window.appTemplates[customKey]) {
-            return window.appTemplates[customKey];
-        }
-        const res = await fetch(fallbackPath);
-        if (!res.ok) throw new Error(`Không tìm thấy file mẫu ${fallbackPath}`);
-        return await res.arrayBuffer();
+    function prependMarkerLineToDocxZip(zipInstance, markerText) {
+        const docFile = zipInstance.file('word/document.xml');
+        if (!docFile) return;
+
+        const xmlContent = docFile.asText();
+        const markerParagraphXml =
+            `<w:p>` +
+                `<w:pPr>` +
+                    `<w:jc w:val="right"/>` +
+                    `<w:spacing w:before="0" w:after="60" w:line="240" w:lineRule="auto"/>` +
+                `</w:pPr>` +
+                `<w:r>` +
+                    `<w:rPr>` +
+                        `<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>` +
+                        `<w:i/>` +
+                        `<w:color w:val="595959"/>` +
+                        `<w:sz w:val="20"/>` +
+                        `<w:szCs w:val="20"/>` +
+                    `</w:rPr>` +
+                    `<w:t xml:space="preserve">${escapeXml(markerText)}</w:t>` +
+                `</w:r>` +
+            `</w:p>`;
+
+        const updatedXml = xmlContent.replace(/(<w:body[^>]*>)/i, `$1${markerParagraphXml}`);
+        zipInstance.file('word/document.xml', updatedXml);
     }
 
-    function renderSingleDocxBuffer(templateBuffer, dataObj) {
-        const zip = new PizZip(templateBuffer);
-        const doc = new window.docxtemplater(zip, {
-            paragraphLoop: true,
-            linebreaks: true,
-            delimiters: { start: '{{', end: '}}' },
-            nullGetter: () => ''
-        });
-        doc.render(dataObj);
-        return doc.getZip().generate({ type: 'arraybuffer' });
-    }
-
-    /**
-     * Ghép tuần tự mảng các file .docx (ArrayBuffer) thành 1 file .docx duy nhất,
-     * chèn ngắt trang chuẩn (<w:br w:type="page"/>) giữa mỗi phiếu.
-     */
-    function mergeDocxBuffersWithPageBreaks(docxBuffers) {
-        if (!docxBuffers || docxBuffers.length === 0) return null;
-        if (docxBuffers.length === 1) {
-            return new Blob([docxBuffers[0]], {
-                type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    function mergePizZipsWithPageBreaks(zipList) {
+        if (!zipList || zipList.length === 0) return null;
+        if (zipList.length === 1) {
+            return zipList[0].generate({
+                type: 'blob',
+                mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
             });
         }
 
-        const baseZip = new PizZip(docxBuffers[0]);
+        const baseZip = zipList[0];
         const parser = new DOMParser();
         const serializer = new XMLSerializer();
 
-        const baseDocXmlStr = baseZip.file('word/document.xml').asText();
-        const baseXml = parser.parseFromString(baseDocXmlStr, 'application/xml');
+        const baseXml = parser.parseFromString(baseZip.file('word/document.xml').asText(), 'application/xml');
         const baseBody = baseXml.getElementsByTagName('w:body')[0];
         const wNs = baseBody.namespaceURI || 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
-
         const existingSectPr = Array.from(baseBody.childNodes).find(n => n.nodeName === 'w:sectPr');
 
-        const createPageBreakParagraph = () => {
+        const createPageBreakP = () => {
             const p = baseXml.createElementNS(wNs, 'w:p');
             const r = baseXml.createElementNS(wNs, 'w:r');
             const br = baseXml.createElementNS(wNs, 'w:br');
@@ -229,15 +96,13 @@
             return p;
         };
 
-        for (let i = 1; i < docxBuffers.length; i++) {
-            const nextZip = new PizZip(docxBuffers[i]);
-            const nextDocXmlStr = nextZip.file('word/document.xml').asText();
-            const nextXml = parser.parseFromString(nextDocXmlStr, 'application/xml');
+        for (let i = 1; i < zipList.length; i++) {
+            const nextXml = parser.parseFromString(zipList[i].file('word/document.xml').asText(), 'application/xml');
             const nextBody = nextXml.getElementsByTagName('w:body')[0];
 
-            const pbNode = createPageBreakParagraph();
-            if (existingSectPr) baseBody.insertBefore(pbNode, existingSectPr);
-            else baseBody.appendChild(pbNode);
+            const pb = createPageBreakP();
+            if (existingSectPr) baseBody.insertBefore(pb, existingSectPr);
+            else baseBody.appendChild(pb);
 
             Array.from(nextBody.childNodes).forEach(node => {
                 if (node.nodeName === 'w:sectPr') return;
@@ -247,9 +112,7 @@
             });
         }
 
-        const mergedXmlStr = serializer.serializeToString(baseXml);
-        baseZip.file('word/document.xml', mergedXmlStr);
-
+        baseZip.file('word/document.xml', serializer.serializeToString(baseXml));
         return baseZip.generate({
             type: 'blob',
             mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
@@ -257,248 +120,150 @@
     }
 
     /**
-     * Tạo file Word tổng hợp cho 1 Hội đồng theo Cách A:
-     * [SV 1: 1_BIEN_BAN_BAO_VE_DATN -> ngắt trang -> 4_Phieu_Hoi_Dong] -> ngắt trang -> [SV 2: ...]
-     * Để trống thông tin Thời gian, Phòng, Cơ sở.
+     * Render & ghép 2 tầng độc lập (không sửa docx-exporter.js):
+     * - Tầng 1 (từng SV): 1_BIEN_BAN -> 4a_ChuTich -> 4b_PhanBien -> 4c_ThuKy
+     * - Tầng 2 (toàn HĐ): ghép tất cả SV của Hội đồng vào 1 file Word có ngắt trang
      */
-    async function buildMergedCouncilWordBlob(council, meta) {
-        const bienBanTpl = await getTemplateBuffer('bienBan', 'templates/1_BIEN_BAN_BAO_VE_DATN.docx');
-        const phieuHdTpl = await getTemplateBuffer('phieuHoiDong', 'templates/4_Phieu_Hoi_Dong.docx');
+    function buildMergedWordForCouncil(councilStudents) {
+        const tpls = config.getTemplates() || {};
+        if (!tpls.bienBan && !tpls.phieuHD) {
+            throw new Error('Chưa nạp được mẫu Word (templates.bienBan / templates.phieuHD).');
+        }
 
-        const khoaVal = meta.khoa || config.getSelectedKhoa() || '';
-        const dotVal = meta.dot || document.getElementById('dotInput')?.value || '';
-        const namVal = meta.nam || document.getElementById('namInput')?.value || '';
-        const soQdVal = meta.soQD || document.getElementById('soQdInput')?.value || '';
-        const ngayKyVal = meta.ngayKy || document.getElementById('ngayKyInput')?.value || '';
-        const soHdNumberOnly = (council.soHD || '').replace(/^hội\s*đồng\s*(số\s*)?/i, '').trim() || council.soHD;
-
-        const buffersToMerge = [];
-
-        for (const sv of council.students) {
-            const payload = {
-                KHOA: khoaVal,
-                NGÀNH: sv.nganh || config.getSelectedNganhText() || '',
-                ĐỢT: dotVal,
-                NĂM: namVal,
-                SỐ_QĐ: soQdVal,
-                NGÀY_KÝ: ngayKyVal,
-                HỘI_ĐỒNG: council.soHD || '',
-                TÊN_HỘI_ĐỒNG: council.soHD || '',
-                SỐ_HỘI_ĐỒNG: soHdNumberOnly,
-                SỐ_HĐ: soHdNumberOnly,
-                NGÀY_BẢO_VỆ: '',
-                NGÀY: '',
-                GIỜ: '',
-                GIỜ_BẢO_VỆ: '',
-                BUỔI: '',
-                THỜI_GIAN: '',
-                PHÒNG: '',
-                CƠ_SỞ: '',
-                ĐỊA_ĐIỂM: '',
-                CHỦ_TỊCH: council.chuTich || '',
-                CHỦ_TỊCH_HĐ: council.chuTich || '',
-                CHỦ_TỊCH_HỘI_ĐỒNG: council.chuTich || '',
-                PHẢN_BIỆN: council.phanBien || '',
-                Phản_biện: council.phanBien || '',
-                GVPB: council.phanBien || '',
-                GIẢNG_VIÊN_PHẢN_BIỆN: council.phanBien || '',
-                ỦY_VIÊN: council.phanBien || '',
-                THƯ_KÝ: council.thuKy || '',
-                THƯ_KÝ_HĐ: council.thuKy || '',
-                THƯ_KÝ_HỘI_ĐỒNG: council.thuKy || '',
-                HỌ_VÀ_TÊN: sv.hoTen || '',
-                TÊN_SINH_VIÊN: sv.hoTen || '',
-                MÃ_SỐ_SV: sv.mssv || '',
-                MSSV: sv.mssv || '',
-                LỚP: sv.lop || '',
-                TÊN_ĐỀ_TÀI_ĐỒ_ÁN_TỐT_NGHIỆP: sv.deTai || '',
-                TÊN_ĐỀ_TÀI: sv.deTai || '',
-                GVHD: sv.gvhd || '',
-                GIẢNG_VIÊN_HƯỚNG_DẪN: sv.gvhd || ''
+        const customParser = (tag) => {
+            const cleanTag = tag.replace(/\s+/g, ' ').trim();
+            return {
+                get: (scope) => {
+                    if (cleanTag === '.') return scope;
+                    return scope[cleanTag] !== undefined ? scope[cleanTag] : '';
+                }
             };
-
-            buffersToMerge.push(renderSingleDocxBuffer(bienBanTpl, payload));
-            buffersToMerge.push(renderSingleDocxBuffer(phieuHdTpl, payload));
-        }
-
-        return mergeDocxBuffersWithPageBreaks(buffersToMerge);
-    }
-
-    // =========================================================================
-    // 2. XUẤT BẢNG ĐIỂM EXCEL CHO HỘI ĐỒNG (ĐỂ TRỐNG THỜI GIAN, ĐỊA ĐIỂM & ĐIỂM)
-    // =========================================================================
-    async function buildCouncilBlankScoreExcelBuffer(council, meta) {
-        if (typeof config.generateCustomCouncilScoreExcel === 'function') {
-            return await config.generateCustomCouncilScoreExcel(council, meta);
-        }
-
-        const wb = new ExcelJS.Workbook();
-        const ws = wb.addWorksheet('Bang_Diem_HD', {
-            pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 }
-        });
-
-        const khoaVal = (meta.khoa || config.getSelectedKhoa() || '').toUpperCase();
-        const dotVal = meta.dot || document.getElementById('dotInput')?.value || '...';
-        const namVal = meta.nam || document.getElementById('namInput')?.value || '...';
-        const soQdVal = meta.soQD || document.getElementById('soQdInput')?.value || '......';
-        const ngayKyVal = meta.ngayKy || document.getElementById('ngayKyInput')?.value || '.../.../20...';
-        const nganhVal = config.getSelectedNganhText() || Array.from(new Set(council.students.map(s => s.nganh).filter(Boolean))).join(', ');
-
-        ws.mergeCells('A1:D1');
-        ws.getCell('A1').value = 'ĐẠI HỌC DUY TÂN';
-        ws.getCell('A1').font = { name: 'Times New Roman', size: 11, bold: true };
-        ws.getCell('A1').alignment = { horizontal: 'center' };
-
-        ws.mergeCells('A2:D2');
-        ws.getCell('A2').value = khoaVal ? `KHOA ${khoaVal}` : 'TRƯỜNG CÔNG NGHỆ & KỸ THUẬT';
-        ws.getCell('A2').font = { name: 'Times New Roman', size: 11, bold: true };
-        ws.getCell('A2').alignment = { horizontal: 'center' };
-
-        ws.mergeCells('F1:M1');
-        ws.getCell('F1').value = 'CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM';
-        ws.getCell('F1').font = { name: 'Times New Roman', size: 11, bold: true };
-        ws.getCell('F1').alignment = { horizontal: 'center' };
-
-        ws.mergeCells('F2:M2');
-        ws.getCell('F2').value = 'Độc lập - Tự do - Hạnh phúc';
-        ws.getCell('F2').font = { name: 'Times New Roman', size: 11, bold: true, underline: true };
-        ws.getCell('F2').alignment = { horizontal: 'center' };
-
-        ws.mergeCells('A4:M4');
-        ws.getCell('A4').value = `BẢNG TỔNG HỢP ĐIỂM ĐÁNH GIÁ ĐỒ ÁN TỐT NGHIỆP — ${council.soHD.toUpperCase()}`;
-        ws.getCell('A4').font = { name: 'Times New Roman', size: 13, bold: true };
-        ws.getCell('A4').alignment = { horizontal: 'center' };
-
-        ws.mergeCells('A5:M5');
-        ws.getCell('A5').value = `Đợt: ${dotVal} — Năm học: ${namVal} (Kèm theo Quyết định số: ${soQdVal} ngày ${ngayKyVal})`;
-        ws.getCell('A5').font = { name: 'Times New Roman', size: 11, italic: true };
-        ws.getCell('A5').alignment = { horizontal: 'center' };
-
-        ws.mergeCells('A6:M6');
-        ws.getCell('A6').value = `Ngành / Chuyên ngành: ${nganhVal}`;
-        ws.getCell('A6').font = { name: 'Times New Roman', size: 11, bold: true };
-        ws.getCell('A6').alignment = { horizontal: 'left' };
-
-        ws.mergeCells('A7:M7');
-        ws.getCell('A7').value = 'Thời gian: ............................................................     Phòng: ......................     Cơ sở: ................................................';
-        ws.getCell('A7').font = { name: 'Times New Roman', size: 11, italic: true };
-
-        ws.mergeCells('A8:M8');
-        ws.getCell('A8').value = `Chủ tịch HĐ: ${council.chuTich || '..............................'}   |   Phản biện: ${council.phanBien || '..............................'}   |   Thư ký: ${council.thuKy || '..............................'}`;
-        ws.getCell('A8').font = { name: 'Times New Roman', size: 11, bold: true };
-
-        const headersRow1 = ['STT', 'MSSV', 'Họ và tên Sinh viên', 'Lớp', 'Tên đề tài Đồ án Tốt nghiệp', 'GV Hướng dẫn',
-            'Điểm GVHD\n(30%)', 'Điểm Hội đồng chấm (70%)', '', '', 'TB HĐ\n(70%)', 'Điểm Tổng\n(Hệ 10)', 'Điểm bằng chữ'];
-        const headersRow2 = ['', '', '', '', '', '', '', 'Chủ tịch', 'Phản biện', 'Thư ký', '', '', ''];
-
-        ws.getRow(10).values = headersRow1;
-        ws.getRow(11).values = headersRow2;
-
-        ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'K', 'L', 'M'].forEach(col => {
-            ws.mergeCells(`${col}10:${col}11`);
-        });
-        ws.mergeCells('H10:J10');
-
-        [10, 11].forEach(rIdx => {
-            const row = ws.getRow(rIdx);
-            row.height = 24;
-            row.eachCell(cell => {
-                cell.font = { name: 'Times New Roman', size: 10, bold: true };
-                cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
-                cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD9E1F2' } };
-                cell.border = {
-                    top: { style: 'thin' }, left: { style: 'thin' },
-                    bottom: { style: 'thin' }, right: { style: 'thin' }
-                };
-            });
-        });
-
-        const buildVietnameseScoreToWordsFormula = (cellRef) => {
-            const dv = `CHOOSE(INT(${cellRef})+1,"Không","Một","Hai","Ba","Bốn","Năm","Sáu","Bảy","Tám","Chín","Mười")`;
-            const tp = `CHOOSE(ROUND((${cellRef}-INT(${cellRef}))*10,0)+1,"không","một","hai","ba","bốn","năm","sáu","bảy","tám","chín")`;
-            return `=IF(${cellRef}="","",IF(ROUND(${cellRef},1)=10,"Mười phẩy không",${dv}&" phẩy "&${tp}))`;
         };
 
-        council.students.forEach((sv, idx) => {
-            const rNum = 12 + idx;
-            const row = ws.getRow(rNum);
-            row.values = [
-                idx + 1,
-                sv.mssv,
-                sv.hoTen,
-                sv.lop,
-                sv.deTai,
-                sv.gvhd,
-                null,
-                null,
-                null,
-                null,
-                { formula: `=IF(COUNT(H${rNum}:J${rNum})=3,ROUND(AVERAGE(H${rNum}:J${rNum}),1),"")` },
-                { formula: `=IF(AND(ISNUMBER(G${rNum}),ISNUMBER(K${rNum})),ROUND(G${rNum}*0.3+K${rNum}*0.7,1),"")` },
-                { formula: buildVietnameseScoreToWordsFormula(`L${rNum}`) }
-            ];
+        const allCouncilZips = [];
 
-            row.height = 28;
-            row.eachCell((cell, colNum) => {
-                cell.font = { name: 'Times New Roman', size: 10 };
-                cell.border = {
-                    top: { style: 'thin' }, left: { style: 'thin' },
-                    bottom: { style: 'thin' }, right: { style: 'thin' }
-                };
-                if ([1, 2, 4, 7, 8, 9, 10, 11, 12].includes(colNum)) {
-                    cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
-                } else {
-                    cell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
-                }
-                if ([7, 8, 9, 10, 11, 12].includes(colNum)) {
-                    cell.numFmt = '0.0';
-                }
-            });
+        councilStudents.forEach((data, idx) => {
+            const hdNumOnly = extractOnlyHoiDongNumber(data.so_hd);
+            const sttTrongHD = idx + 1;
+            const topMarkerLine = `HĐ số ${hdNumOnly || data.so_hd || ''} - STT ${sttTrongHD}`;
+
+            // Giữ đúng bộ biến chuẩn của docx-exporter.js, để trống Thời gian & Địa điểm
+            const baseContext = {
+                KHOA: data.khoa || '',
+                SO_HOI_DONG: data.so_hd || '',
+                STT_HOI_DONG: String(sttTrongHD),
+                NGÀY__BẢO_VỆ: '',
+                NGÀY_BẢO_VỆ: '',
+                GIỜ: '',
+                ĐỊA_ĐIỂM: 'Phòng ............, cơ sở ..............................',
+                Chủ_tịch: data.chu_tich || '',
+                Phản_biện: data.phan_bien || '',
+                Thư_ký: data.thu_ky || '',
+                GVHD: data.gvhd || '',
+                HỌ_VÀ_TÊN: data.ho_ten || '',
+                MÃ_SỐ_SV: data.ma_sv || '',
+                LỚP: data.lop || '',
+                TÊN_ĐỀ_TÀI_ĐỒ_ÁN_TỐT_NGHIỆP: data.de_tai || '',
+                'Ghi tên thành viên HĐ tại đây': ''
+            };
+
+            const renderToZip = (templateBinary, extraContext = {}) => {
+                if (!templateBinary) return null;
+                const doc = new window.docxtemplater(new PizZip(templateBinary), {
+                    paragraphLoop: true,
+                    linebreaks: true,
+                    delimiters: { start: '{{', end: '}}' },
+                    parser: customParser
+                });
+                doc.render({ ...baseContext, ...extraContext });
+                const renderedZip = doc.getZip();
+                prependMarkerLineToDocxZip(renderedZip, topMarkerLine);
+                return renderedZip;
+            };
+
+            const svZips = [
+                renderToZip(tpls.bienBan),
+                renderToZip(tpls.phieuHD, { 'Ghi tên thành viên HĐ tại đây': data.chu_tich || '' }),
+                renderToZip(tpls.phieuHD, { 'Ghi tên thành viên HĐ tại đây': data.phan_bien || '' }),
+                renderToZip(tpls.phieuHD, { 'Ghi tên thành viên HĐ tại đây': data.thu_ky || '' })
+            ].filter(Boolean);
+
+            allCouncilZips.push(...svZips);
         });
 
-        const signRow = 12 + council.students.length + 2;
-        ws.mergeCells(`B${signRow}:D${signRow}`);
-        ws.getCell(`B${signRow}`).value = 'THƯ KÝ HỘI ĐỒNG';
-        ws.getCell(`B${signRow}`).font = { name: 'Times New Roman', size: 11, bold: true };
-        ws.getCell(`B${signRow}`).alignment = { horizontal: 'center' };
+        return mergePizZipsWithPageBreaks(allCouncilZips);
+    }
 
-        ws.mergeCells(`I${signRow}:L${signRow}`);
-        ws.getCell(`I${signRow}`).value = 'CHỦ TỊCH HỘI ĐỒNG';
-        ws.getCell(`I${signRow}`).font = { name: 'Times New Roman', size: 11, bold: true };
-        ws.getCell(`I${signRow}`).alignment = { horizontal: 'center' };
+    /**
+     * Gọi thẳng buildExcelReportWorkbook() của excel-exporter.js với dữ liệu 1 Hội đồng
+     * đã xóa trống Thời gian, Phòng, Cơ sở & Điểm để tự động gom vào 1 sheet duy nhất.
+     */
+    async function buildBlankScoreExcelForCouncil(councilStudents, meta) {
+        if (typeof config.buildReportWorkbook !== 'function') {
+            throw new Error('Chưa truyền hàm buildExcelReportWorkbook vào HoidongBundleExportModule.');
+        }
 
-        ws.mergeCells(`B${signRow + 4}:D${signRow + 4}`);
-        ws.getCell(`B${signRow + 4}`).value = council.thuKy || '';
-        ws.getCell(`B${signRow + 4}`).font = { name: 'Times New Roman', size: 11, bold: true };
-        ws.getCell(`B${signRow + 4}`).alignment = { horizontal: 'center' };
+        const cleanedData = councilStudents.map(item => ({
+            ...item,
+            ngay: '',
+            gio: '',
+            phong: '',
+            dia_diem: '',
+            diem_gvhd: '',
+            diem_ct: '',
+            diem_pb: '',
+            diem_tk: '',
+            diem_chu: ''
+        }));
 
-        ws.mergeCells(`I${signRow + 4}:L${signRow + 4}`);
-        ws.getCell(`I${signRow + 4}`).value = council.chuTich || '';
-        ws.getCell(`I${signRow + 4}`).font = { name: 'Times New Roman', size: 11, bold: true };
-        ws.getCell(`I${signRow + 4}`).alignment = { horizontal: 'center' };
-
-        ws.columns = [
-            { width: 6 },
-            { width: 14 },
-            { width: 24 },
-            { width: 11 },
-            { width: 42 },
-            { width: 23 },
-            { width: 10 },
-            { width: 10 },
-            { width: 10 },
-            { width: 10 },
-            { width: 10 },
-            { width: 11 },
-            { width: 22 }
-        ];
-
+        const wb = await config.buildReportWorkbook(cleanedData, meta);
+        if (wb.worksheets.length > 0) {
+            const cleanSheetName = String(councilStudents[0]?.so_hd || 'Bang_Diem_HD')
+                .replace(/[\\/*?:[\]]/g, '_')
+                .substring(0, 30);
+            wb.worksheets[0].name = cleanSheetName || 'Bang_Diem_HD';
+        }
         return await wb.xlsx.writeBuffer();
     }
 
-    // =========================================================================
-    // 3. GIAO DIỆN MODAL & SỰ KIỆN
-    // =========================================================================
+    /**
+     * Gom nhóm dữ liệu từ collectExportData() theo từng Hội đồng (cùng Tên/Số HĐ)
+     */
+    function collectGroupedCouncils() {
+        const rows = config.getExportRows() || [];
+        const councilMap = new Map();
+
+        rows.forEach((item, idx) => {
+            if (item.isEmptyHD || (!item.ma_sv && !item.ho_ten)) return;
+
+            const rawSoHd = String(item.so_hd || `Hội đồng ${idx + 1}`).trim();
+            const hdKey = normalizeKey(rawSoHd);
+
+            if (!councilMap.has(hdKey)) {
+                councilMap.set(hdKey, {
+                    key: hdKey,
+                    soHD: rawSoHd,
+                    chuTich: item.chu_tich || '',
+                    phanBien: item.phan_bien || '',
+                    thuKy: item.thu_ky || '',
+                    students: []
+                });
+            } else {
+                const grp = councilMap.get(hdKey);
+                if (!grp.chuTich && item.chu_tich) grp.chuTich = item.chu_tich;
+                if (!grp.phanBien && item.phan_bien) grp.phanBien = item.phan_bien;
+                if (!grp.thuKy && item.thu_ky) grp.thuKy = item.thu_ky;
+            }
+
+            const grp = councilMap.get(hdKey);
+            if (!grp.students.some(s => s.ma_sv === item.ma_sv)) {
+                grp.students.push(item);
+            }
+        });
+
+        return Array.from(councilMap.values()).filter(hd => hd.students.length > 0);
+    }
+
     function injectModalAndButton() {
         const existingBtn = document.getElementById('btnOpenHoidongBundleModal');
         if (existingBtn && !existingBtn.dataset.bound) {
@@ -519,8 +284,8 @@
                             <div class="alert alert-info py-2 px-3 mb-2 small border">
                                 <strong>📦 Cấu trúc mỗi thư mục Hội đồng trong file .ZIP:</strong>
                                 <ul class="mb-0 mt-1 ps-3">
-                                    <li><strong>File Word gộp theo từng SV (ngắt trang từng phiếu):</strong> <code>[SV 1: Biên bản → Phiếu HĐ] → [SV 2: Biên bản → Phiếu HĐ]...</code></li>
-                                    <li><strong>File Excel Bảng điểm Hội đồng:</strong> Đầy đủ danh sách SV của Hội đồng, <strong>để trống Thời gian, Phòng/Cơ sở và các cột điểm</strong> để thư ký chấm xong nhập.</li>
+                                    <li><strong>File Word gộp 2 tầng (ngắt trang từng phiếu):</strong> Mỗi SV gồm 4 phiếu (<code>1_BIEN_BAN</code> → <code>4a_Chủ tịch</code> → <code>4b_Phản biện</code> → <code>4c_Thư ký</code>), nối liền tất cả SV của Hội đồng.</li>
+                                    <li><strong>File Excel Bảng điểm Hội đồng (1 sheet duy nhất):</strong> Gom toàn bộ SV của Hội đồng vào 1 sheet chuẩn, <strong>để trống Thời gian, Địa điểm và các cột điểm</strong>.</li>
                                 </ul>
                             </div>
 
@@ -604,14 +369,14 @@
         document.getElementById('btnExportSelectedHoidongBundles').addEventListener('click', exportSelectedBundles);
     }
 
-    async function openModal() {
+    function openModal() {
         const modal = bootstrap.Modal.getOrCreateInstance(document.getElementById('modalHoidongBundleExport'));
         modal.show();
 
         const alertEl = document.getElementById('hdBundleAlert');
         alertEl.classList.add('d-none');
 
-        currentCouncils = await collectGroupedCouncilsFromDOM();
+        currentCouncils = collectGroupedCouncils();
         selectedCouncilKeys.clear();
 
         const filterSel = document.getElementById('filterHdBundleSelect');
@@ -619,7 +384,7 @@
             currentCouncils.map(hd => `<option value="${hd.key}">${hd.soHD} (${hd.students.length} SV)</option>`).join('');
 
         if (currentCouncils.length === 0) {
-            alertEl.innerHTML = '⚠️ Chưa có Hội đồng nào có Sinh viên trên màn hình. Vui lòng nạp dữ liệu hoặc xếp Sinh viên vào Hội đồng trước khi xuất.';
+            alertEl.innerHTML = '⚠️ Chưa có Hội đồng nào có Sinh viên. Vui lòng nạp dữ liệu hoặc xếp Sinh viên vào Hội đồng trước khi xuất.';
             alertEl.classList.remove('d-none');
         } else {
             currentCouncils.forEach(hd => selectedCouncilKeys.add(hd.key));
@@ -631,13 +396,13 @@
     function renderTable() {
         const tbody = document.getElementById('tbodyHdBundles');
         const filterKey = document.getElementById('filterHdBundleSelect').value;
-        const kw = normalizeHeader(document.getElementById('searchHdBundleInput').value);
+        const kw = normalizeKey(document.getElementById('searchHdBundleInput').value);
 
         const filtered = currentCouncils.filter(hd => {
             if (filterKey !== '__ALL__' && hd.key !== filterKey) return false;
             if (kw) {
-                const svText = hd.students.map(s => `${s.mssv} ${s.hoTen}`).join(' ');
-                const hit = normalizeHeader(`${hd.soHD} ${hd.chuTich} ${hd.phanBien} ${hd.thuKy} ${svText}`).includes(kw);
+                const svText = hd.students.map(s => `${s.ma_sv} ${s.ho_ten}`).join(' ');
+                const hit = normalizeKey(`${hd.soHD} ${hd.chuTich} ${hd.phanBien} ${hd.thuKy} ${svText}`).includes(kw);
                 if (!hit) return false;
             }
             return true;
@@ -651,7 +416,7 @@
 
         tbody.innerHTML = filtered.map(hd => {
             const checked = selectedCouncilKeys.has(hd.key) ? 'checked' : '';
-            const svSummary = hd.students.map((s, i) => `${i + 1}. ${s.hoTen} (${s.mssv})`).join(' • ');
+            const svSummary = hd.students.map((s, i) => `${i + 1}. ${s.ho_ten} (${s.ma_sv})`).join(' • ');
             return `
                 <tr>
                     <td class="text-center">
@@ -707,10 +472,12 @@
                 const folderName = sanitizeFileName(council.soHD);
                 const folder = zip.folder(folderName);
 
-                const mergedWordBlob = await buildMergedCouncilWordBlob(council, meta);
-                folder.file(`BienBan_Va_PhieuCham_${folderName}.docx`, mergedWordBlob);
+                const mergedWordBlob = buildMergedWordForCouncil(council.students);
+                if (mergedWordBlob) {
+                    folder.file(`BienBan_Va_PhieuCham_${folderName}.docx`, mergedWordBlob);
+                }
 
-                const blankExcelBuf = await buildCouncilBlankScoreExcelBuffer(council, meta);
+                const blankExcelBuf = await buildBlankScoreExcelForCouncil(council.students, meta);
                 folder.file(`Bang_Diem_${folderName}.xlsx`, blankExcelBuf);
             }
 
@@ -719,14 +486,7 @@
                 : `Ho_So_Theo_Hoi_Dong_${chosenCouncils.length}_HD.zip`;
 
             const zipBlob = await zip.generateAsync({ type: 'blob' });
-            const url = URL.createObjectURL(zipBlob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = zipName;
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-            URL.revokeObjectURL(url);
+            saveAs(zipBlob, zipName);
         } catch (err) {
             alert(`⛔ Lỗi xuất hồ sơ theo Hội đồng: ${err.message}`);
             console.error(err);
