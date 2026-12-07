@@ -95,26 +95,32 @@
         const boxes = document.querySelectorAll('.box-hoidong');
 
         boxes.forEach((box, idx) => {
-            const rawSoHd = box.querySelector('input[data-field="soHD"], .hd-name, input')?.value?.trim() || `Hội đồng ${idx + 1}`;
+            // 1. Đọc đúng tên/số Hội đồng từ ô input đầu tiên trong header khung Hội đồng
+            const headerInputs = Array.from(box.querySelectorAll('input[type="text"], input:not([type])'));
+            const rawSoHd = (headerInputs[0]?.value || '').trim() || `Hội đồng ${idx + 1}`;
             const hdKey = normalizeHeader(rawSoHd);
 
-            const extractMember = (roleSelector, labelRegex) => {
-                const zone = box.querySelector(roleSelector);
-                let card = zone ? zone.querySelector('.card-item') : null;
-                if (!card) {
-                    const lbl = Array.from(box.querySelectorAll('div, span, label, strong')).find(el => labelRegex.test(el.textContent));
-                    if (lbl && lbl.parentElement) card = lbl.parentElement.querySelector('.card-item');
+            // 2. Đọc đúng Chủ tịch, Phản biện, Thư ký theo nhãn hàng chứa thẻ .card-item
+            const getMemberByRowLabel = (regex) => {
+                const rows = Array.from(box.querySelectorAll('.row, .d-flex, .mb-2, .mb-1, div'));
+                for (const row of rows) {
+                    // Chỉ xét các container trực tiếp chứa nhãn chức danh và thẻ giảng viên
+                    if (row.children.length > 0 && row.children.length <= 4 && regex.test(row.textContent || '')) {
+                        const card = row.querySelector('.card-item');
+                        if (card) {
+                            return (card.getAttribute('data-name') || card.querySelector('.fw-bold, strong')?.textContent || card.textContent || '')
+                                .replace(/\(Mã:.*?\)/gi, '')
+                                .replace(/✕/g, '')
+                                .trim();
+                        }
+                    }
                 }
-                if (!card) return '';
-                return (card.getAttribute('data-name') || card.querySelector('.fw-bold, strong')?.textContent || card.textContent || '')
-                    .replace(/\(Mã:.*?\)/gi, '')
-                    .replace(/✕/g, '')
-                    .trim();
+                return '';
             };
 
-            const chuTich = extractMember('[data-role="chutich"], .dropzone-ct, .slot-chutich', /chủ tịch\s*:/i);
-            const phanBien = extractMember('[data-role="phanbien"], .dropzone-pb, .slot-phanbien', /phản biện\s*:/i);
-            const thuKy = extractMember('[data-role="thuky"], .dropzone-tk, .slot-thuky', /thư ký\s*:/i);
+            const chuTich = getMemberByRowLabel(/chủ tịch\s*:/i);
+            const phanBien = getMemberByRowLabel(/phản biện\s*:/i);
+            const thuKy = getMemberByRowLabel(/thư ký\s*:/i);
 
             if (!councilMap.has(hdKey)) {
                 councilMap.set(hdKey, {
@@ -186,7 +192,9 @@
         const doc = new window.docxtemplater(zip, {
             paragraphLoop: true,
             linebreaks: true,
-            delimiters: { start: '{{', end: '}}' }
+            delimiters: { start: '{{', end: '}}' },
+            // Bắt buộc: biến nào trống/undefined sẽ trả về chuỗi rỗng "", không bao giờ in chữ "undefined"
+            nullGetter: () => ''
         });
         doc.render(dataObj);
         return doc.getZip().generate({ type: 'arraybuffer' });
@@ -272,7 +280,9 @@
 
         const buffersToMerge = [];
 
-        for (const sv of council.students) {
+        // Tách riêng số thứ tự HĐ (VD: "Hội Đồng 1" -> "1") phòng trường hợp mẫu ghi "Hội đồng số {{SỐ_HĐ}}"
+            const soHdNumberOnly = (council.soHD || '').replace(/^hội\s*đồng\s*(số\s*)?/i, '').trim() || council.soHD;
+
             const payload = {
                 KHOA: khoaVal,
                 NGÀNH: sv.nganh || config.getSelectedNganhText() || '',
@@ -280,9 +290,12 @@
                 NĂM: namVal,
                 SỐ_QĐ: soQdVal,
                 NGÀY_KÝ: ngayKyVal,
+                // Đầy đủ biến thể Số / Tên Hội đồng
                 HỘI_ĐỒNG: council.soHD || '',
-                SỐ_HỘI_ĐỒNG: council.soHD || '',
-                // Để trống toàn bộ thông tin Thời gian & Địa điểm theo yêu cầu
+                TÊN_HỘI_ĐỒNG: council.soHD || '',
+                SỐ_HỘI_ĐỒNG: soHdNumberOnly,
+                SỐ_HĐ: soHdNumberOnly,
+                // Để trống toàn bộ Thời gian & Địa điểm theo yêu cầu
                 NGÀY_BẢO_VỆ: '',
                 NGÀY: '',
                 GIỜ: '',
@@ -292,15 +305,21 @@
                 PHÒNG: '',
                 CƠ_SỞ: '',
                 ĐỊA_ĐIỂM: '',
-                // Thành viên Hội đồng
+                // Đầy đủ biến thể Chủ tịch, Phản biện, Thư ký
                 CHỦ_TỊCH: council.chuTich || '',
+                CHỦ_TỊCH_HĐ: council.chuTich || '',
+                CHỦ_TỊCH_HỘI_ĐỒNG: council.chuTich || '',
                 PHẢN_BIỆN: council.phanBien || '',
                 Phản_biện: council.phanBien || '',
                 GVPB: council.phanBien || '',
                 GIẢNG_VIÊN_PHẢN_BIỆN: council.phanBien || '',
+                ỦY_VIÊN: council.phanBien || '',
                 THƯ_KÝ: council.thuKy || '',
+                THƯ_KÝ_HĐ: council.thuKy || '',
+                THƯ_KÝ_HỘI_ĐỒNG: council.thuKy || '',
                 // Thông tin Sinh viên & Đề tài
                 HỌ_VÀ_TÊN: sv.hoTen || '',
+                TÊN_SINH_VIÊN: sv.hoTen || '',
                 MÃ_SỐ_SV: sv.mssv || '',
                 MSSV: sv.mssv || '',
                 LỚP: sv.lop || '',
