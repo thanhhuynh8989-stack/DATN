@@ -203,11 +203,25 @@
             throw new Error('Chưa truyền hàm buildExcelReportWorkbook vào HoidongBundleExportModule.');
         }
 
-        // Bổ sung thông tin chung từ các ô input trên giao diện nếu meta truyền vào bị trống
-        const getVal = (...ids) => {
-            for (const id of ids) {
+        // Tự động tìm giá trị ô input trên trang theo ID hoặc theo nhãn (label/placeholder) gần nhất
+        const findInputValueByHints = (idList, labelRegex) => {
+            for (const id of idList) {
                 const el = document.getElementById(id);
                 if (el && String(el.value || '').trim()) return String(el.value).trim();
+            }
+            const inputs = Array.from(document.querySelectorAll('input:not([type="hidden"]):not([type="file"]):not([type="checkbox"]):not([type="radio"]), select'));
+            for (const inp of inputs) {
+                const val = String(inp.value || '').trim();
+                if (!val) continue;
+                const container = inp.closest('.col, [class*="col-"], .form-group, .mb-2, .mb-3, .input-group, div') || inp.parentElement;
+                const labelText = [
+                    inp.getAttribute('placeholder') || '',
+                    inp.getAttribute('aria-label') || '',
+                    inp.name || '',
+                    inp.id || '',
+                    container?.querySelector('label, .input-group-text, small, span, strong')?.textContent || ''
+                ].join(' ');
+                if (labelRegex.test(labelText)) return val;
             }
             return '';
         };
@@ -226,10 +240,18 @@
         const resolvedMeta = {
             ...meta,
             nganh: resolvedNganh,
-            dotThang: (meta && (meta.dotThang || meta.dot)) || firstSv.dot || getVal('dotInput', 'dotThangInput', 'inputDot'),
-            namCham: (meta && (meta.namCham || meta.nam)) || firstSv.nam || getVal('namInput', 'namChamInput', 'inputNam'),
-            soQD: (meta && meta.soQD) || firstSv.so_qd || getVal('soQdInput', 'inputSoQD', 'soQDInput'),
-            ngayKyQD: (meta && (meta.ngayKyQD || meta.ngayKy)) || firstSv.ngay_ky || getVal('ngayKyInput', 'ngayKyQdInput', 'inputNgayKyQD')
+            dotThang: (meta && (meta.dotThang || meta.dot))
+                || firstSv.dotThang || firstSv.dot
+                || findInputValueByHints(['dotInput', 'dotThangInput', 'inputDot', 'dot-input'], /đợt|tháng/i),
+            namCham: (meta && (meta.namCham || meta.nam))
+                || firstSv.namCham || firstSv.nam
+                || findInputValueByHints(['namInput', 'namChamInput', 'inputNam', 'nam-input'], /năm/i),
+            soQD: (meta && meta.soQD)
+                || firstSv.so_qd || firstSv.soQD
+                || findInputValueByHints(['soQdInput', 'inputSoQD', 'soQDInput', 'so-qd-input'], /số\s*qđ|quyết\s*định/i),
+            ngayKyQD: (meta && (meta.ngayKyQD || meta.ngayKy))
+                || firstSv.ngay_ky || firstSv.ngayKyQD
+                || findInputValueByHints(['ngayKyInput', 'ngayKyQdInput', 'inputNgayKyQD', 'ngay-ky-input'], /ngày\s*ký/i)
         };
 
         const cleanedData = councilStudents.map(item => ({
@@ -247,10 +269,18 @@
 
         const wb = await config.buildReportWorkbook(cleanedData, resolvedMeta);
         if (wb.worksheets.length > 0) {
+            const ws = wb.worksheets[0];
             const cleanSheetName = String(councilStudents[0]?.so_hd || 'Bang_Diem_HD')
                 .replace(/[\\/*?:[\]]/g, '_')
                 .substring(0, 30);
-            wb.worksheets[0].name = cleanSheetName || 'Bang_Diem_HD';
+            ws.name = cleanSheetName || 'Bang_Diem_HD';
+
+            // Căn chỉnh lại chiều cao các dòng header (dòng 3, 4, 5) để không bị cắt chữ khi in/xem
+            [3, 4, 5].forEach(r => {
+                if (!ws.getRow(r).height || ws.getRow(r).height < 20) {
+                    ws.getRow(r).height = 20;
+                }
+            });
         }
         return await wb.xlsx.writeBuffer();
     }
