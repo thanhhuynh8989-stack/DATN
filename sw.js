@@ -1,5 +1,5 @@
 // sw.js - service worker tối thiểu để trình duyệt cho phép cài đặt web app.
-// Chưa cache gì cả, mọi request vẫn đi thẳng ra mạng như bình thường.
+// Chưa cache gì cả, mọi request vẫn đi thẳng ra mạng như bình thường
 self.addEventListener('install', () => self.skipWaiting());
 
 self.addEventListener('activate', (event) => {
