@@ -562,14 +562,14 @@
     }
 
     function injectModalAndButton() {
-        if (!mountTriggerButton()) {
-            const observer = new MutationObserver(() => {
-                if (mountTriggerButton()) observer.disconnect();
-            });
-            observer.observe(document.body, { childList: true, subtree: true });
-            setTimeout(() => observer.disconnect(), 3000);
+        // 1. Gắn sự kiện mở Modal cho nút đã được main.js đặt sẵn trong menu dropdown
+        const existingBtn = document.getElementById('btnOpenHoidongBundleModal');
+        if (existingBtn && !existingBtn.dataset.bound) {
+            existingBtn.dataset.bound = '1';
+            existingBtn.addEventListener('click', openModal);
         }
 
+        // 2. Chèn HTML của Modal vào cuối trang
         if (!document.getElementById('modalHoidongBundleExport')) {
             const modalHtml = `
             <div class="modal fade" id="modalHoidongBundleExport" tabindex="-1" aria-hidden="true">
