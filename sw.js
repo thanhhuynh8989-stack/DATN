@@ -7,5 +7,5 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', () => {
-  // Không can thiệp. Có thể thêm cache offline sau nếu cần.
+  // Không can thiệp. Có thể thêm cache offline sau nếu cần
 });
