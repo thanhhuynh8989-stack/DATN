@@ -497,7 +497,7 @@ export async function buildExcelReportWorkbook(exportData, meta = {}) {
                 for (let r = startStudentRow; r <= endStudentRow; r++) {
                     const cellN = ws.getCell(`N${r}`);
                     cellN.border = thinBorder;
-                    cellN.font = { name: 'Times New Roman', size: 10, bold: true };
+                    cellN.font = { name: 'Times New Roman', size: 11, bold: true };
                     cellN.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
 
                     const cellO = ws.getCell(`O${r}`);
@@ -518,17 +518,17 @@ export async function buildExcelReportWorkbook(exportData, meta = {}) {
         currentRow += 1;
         ws.mergeCells(`A${currentRow}:C${currentRow}`);
         ws.getCell(`A${currentRow}`).value = 'TRƯỞNG KHOA';
-        ws.getCell(`A${currentRow}`).font = { name: 'Times New Roman', size: 10, bold: true };
+        ws.getCell(`A${currentRow}`).font = { name: 'Times New Roman', size: 11, bold: true };
         ws.getCell(`A${currentRow}`).alignment = { horizontal: 'center' };
 
         ws.mergeCells(`E${currentRow}:H${currentRow}`);
         ws.getCell(`E${currentRow}`).value = 'TRƯỜNG PHÒNG TỔNG HỢP';
-        ws.getCell(`E${currentRow}`).font = { name: 'Times New Roman', size: 10, bold: true };
+        ws.getCell(`E${currentRow}`).font = { name: 'Times New Roman', size: 11, bold: true };
         ws.getCell(`E${currentRow}`).alignment = { horizontal: 'center' };
 
         ws.mergeCells(`L${currentRow}:O${currentRow}`);
         ws.getCell(`L${currentRow}`).value = 'HIỆU TRƯỞNG TRƯỜNG CN&KT';
-        ws.getCell(`L${currentRow}`).font = { name: 'Times New Roman', size: 10, bold: true };
+        ws.getCell(`L${currentRow}`).font = { name: 'Times New Roman', size: 11, bold: true };
         ws.getCell(`L${currentRow}`).alignment = { horizontal: 'center' };
 
         ws.getColumn(1).width = 5;
@@ -684,7 +684,7 @@ export async function buildDSDBWorkbook(exportData, meta = {}) {
     headers.forEach((h, idx) => {
         const cell = ws.getCell(8, idx + 1);
         cell.value = h;
-        cell.font = { name: 'Times New Roman', size: 10, bold: true };
+        cell.font = { name: 'Times New Roman', size: 11, bold: true };
         cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFCCFFFF' } };
         cell.border = thinBorder;
@@ -726,7 +726,7 @@ export async function buildDSDBWorkbook(exportData, meta = {}) {
             for (let c = 1; c <= 10; c++) {
                 const cell = ws.getCell(r, c);
                 cell.border = thinBorder;
-                cell.font = { name: 'Times New Roman', size: 10 };
+                cell.font = { name: 'Times New Roman', size: 11 };
                 if (c === 3 || c === 4 || c === 7 || c === 9) {
                     cell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
                 } else {
@@ -756,7 +756,7 @@ export async function buildDSDBWorkbook(exportData, meta = {}) {
     rowIdx += 1;
     ws.mergeCells(`H${rowIdx}:J${rowIdx}`);
     const cellDate = ws.getCell(`H${rowIdx}`);
-    cellDate.font = { name: 'Times New Roman', size: 10, italic: true };
+    cellDate.font = { name: 'Times New Roman', size: 11, italic: true };
     cellDate.alignment = { horizontal: 'center', vertical: 'middle' };
 
     rowIdx += 1;
@@ -766,8 +766,14 @@ export async function buildDSDBWorkbook(exportData, meta = {}) {
     cellSignLeft.font = { name: 'Times New Roman', size: 11, bold: true };
     cellSignLeft.alignment = { horizontal: 'center', vertical: 'middle' };
 
-    ws.mergeCells(`D${rowIdx}:G${rowIdx}`);
-    const cellSignMid = ws.getCell(`D${rowIdx}`);
+    ws.mergeCells(`D${rowIdx}:E${rowIdx}`);
+    const cellSignLeft = ws.getCell(`D${rowIdx}`);
+    cellSignLeft.value = 'BGH TRƯỜNG ĐÀO TẠO';
+    cellSignLeft.font = { name: 'Times New Roman', size: 11, bold: true };
+    cellSignLeft.alignment = { horizontal: 'center', vertical: 'middle' };
+
+    ws.mergeCells(`F${rowIdx}:G${rowIdx}`);
+    const cellSignMid = ws.getCell(`F${rowIdx}`);
     cellSignMid.value = 'BAN THƯ KÝ';
     cellSignMid.font = { name: 'Times New Roman', size: 11, bold: true };
     cellSignMid.alignment = { horizontal: 'center', vertical: 'middle' };
@@ -783,7 +789,7 @@ export async function buildDSDBWorkbook(exportData, meta = {}) {
     ws.getColumn(2).width = 13;
     ws.getColumn(3).width = 23;
     ws.getColumn(4).width = 22;
-    ws.getColumn(5).width = 24;
+    ws.getColumn(5).width = 14;
     ws.getColumn(6).width = 14;
     ws.getColumn(7).width = 36;
     ws.getColumn(8).width = 14;
@@ -957,7 +963,7 @@ export async function buildPhanBienWorkbook(exportData, meta = {}) {
     ws.getCell(`A${footerRow}`).alignment = { horizontal: 'center', vertical: 'middle' };
 
     ws.mergeCells(`D${footerRow}:F${footerRow}`);
-    ws.getCell(`D${footerRow}`).value = 'HIỆU TRƯỞNG TRƯỜNG ĐÀO TẠO';
+    ws.getCell(`D${footerRow}`).value = 'BGH TRƯỜNG ĐÀO TẠO';
     ws.getCell(`D${footerRow}`).font = { name: 'Times New Roman', size: 11, bold: true };
     ws.getCell(`D${footerRow}`).alignment = { horizontal: 'center', vertical: 'middle' };
 
