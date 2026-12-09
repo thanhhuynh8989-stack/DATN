@@ -639,22 +639,22 @@ export async function buildDSDBWorkbook(exportData, meta = {}) {
     // 3. HEADER QUỐC HIỆU & TIÊU ĐỀ (Dòng 1 -> 5, giãn đều từ A đến J)
     ws.mergeCells('A1:C1');
     ws.getCell('A1').value = 'BỘ GIÁO DỤC & ĐÀO TẠO';
-    ws.getCell('A1').font = { name: 'Times New Roman', size: 11, bold: true };
+    ws.getCell('A1').font = { name: 'Times New Roman', size: 12, bold: true };
     ws.getCell('A1').alignment = { horizontal: 'center', vertical: 'middle' };
 
     ws.mergeCells('F1:J1');
     ws.getCell('F1').value = 'CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM';
-    ws.getCell('F1').font = { name: 'Times New Roman', size: 11, bold: true };
+    ws.getCell('F1').font = { name: 'Times New Roman', size: 12, bold: true };
     ws.getCell('F1').alignment = { horizontal: 'center', vertical: 'middle' };
 
     ws.mergeCells('A2:C2');
     ws.getCell('A2').value = uniName;
-    ws.getCell('A2').font = { name: 'Times New Roman', size: 11, bold: true };
+    ws.getCell('A2').font = { name: 'Times New Roman', size: 12, bold: true };
     ws.getCell('A2').alignment = { horizontal: 'center', vertical: 'middle' };
 
     ws.mergeCells('F2:J2');
     ws.getCell('F2').value = 'Độc lập - Tự do - Hạnh phúc';
-    ws.getCell('F2').font = { name: 'Times New Roman', size: 11, bold: true };
+    ws.getCell('F2').font = { name: 'Times New Roman', size: 12, bold: true };
     ws.getCell('F2').alignment = { horizontal: 'center', vertical: 'middle' };
 
     ws.mergeCells('A4:J4');
@@ -670,7 +670,7 @@ export async function buildDSDBWorkbook(exportData, meta = {}) {
     const namChamStr = meta.namCham || '2026';
     const cellSubTitle = ws.getCell('A5');
     cellSubTitle.value = `Thời gian bảo vệ: ngày .... tháng ${dotThangStr} năm ${namChamStr} tại Phòng ............. cơ sở ...................`;
-    cellSubTitle.font = { name: 'Times New Roman', size: 11, bold: true, italic: true };
+    cellSubTitle.font = { name: 'Times New Roman', size: 12, bold: true, italic: true };
     cellSubTitle.alignment = { horizontal: 'center', vertical: 'middle' };
     ws.getRow(5).height = 20;
 
