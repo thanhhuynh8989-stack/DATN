@@ -732,7 +732,7 @@ export async function buildDSDBWorkbook(exportData, meta = {}) {
             for (let c = 1; c <= 10; c++) {
                 const cell = ws.getCell(r, c);
                 cell.border = isLastRowOfHD ? mediumBottomBorder : thinBorder;
-                cell.font = { name: 'Times New Roman', size: 10 };
+                cell.font = { name: 'Times New Roman', size: 12 };
                 if (zebraFill) cell.fill = zebraFill;
                 if (c === 3 || c === 4 || c === 7 || c === 9) {
                     cell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
