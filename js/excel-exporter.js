@@ -690,64 +690,147 @@ export async function buildDSDBWorkbook(exportData, meta = {}) {
         cell.border = thinBorder;
     });
 
-    // 5. ĐỔ DỮ LIỆU TỪNG HỘI ĐỒNG ĐÃ GỘP & ĐÁNH SỐ LẠI (Bắt đầu từ Dòng 9)
+    // 5. ĐỔ DỮ LIỆU TỪNG HỘI ĐỒNG (CÂN CHỈNH TỰ ĐỘNG CHO CẢ N <= 3 VÀ N > 3 SINH VIÊN)
     let rowIdx = 9;
+    const mediumBottomBorder = {
+        top: { style: 'thin' },
+        left: { style: 'thin' },
+        bottom: { style: 'medium' },
+        right: { style: 'thin' }
+    };
 
-    groups.forEach(hd => {
+    // Helper tính chiều cao tối thiểu cần thiết cho tên đề tài dài
+    const calcTopicHeight = (topicStr) => {
+        const text = String(topicStr || '').trim();
+        if (!text) return 26;
+        const estimatedLines = Math.max(1, Math.ceil(text.length / 35));
+        return Math.max(26, estimatedLines * 16 + 8);
+    };
+
+    groups.forEach((hd, groupIndex) => {
         const gvMembers = [
             { role: 'Chủ tịch', name: hd.chuTich, id: hd.chuTichID, donVi: hd.chuTichDonVi },
             { role: 'Phản biện', name: hd.phanBien, id: hd.phanBienID, donVi: hd.phanBienDonVi },
             { role: 'Thư ký', name: hd.thuKy, id: hd.thuKyID, donVi: hd.thuKyDonVi }
         ];
 
-        const totalRows = Math.max(3, hd.students.length);
+        const svCount = hd.students.length;
+        const totalRows = Math.max(3, svCount);
         const startR = rowIdx;
         const endR = startR + totalRows - 1;
+        const isEvenGroup = groupIndex % 2 === 1;
+        const zebraFill = isEvenGroup
+            ? { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } }
+            : null;
 
+        // Khởi tạo chiều cao mặc định & kẻ khung toàn bộ khối Hội đồng
         for (let offset = 0; offset < totalRows; offset++) {
             const r = startR + offset;
-
-            if (offset < 3) {
-                const gv = gvMembers[offset];
-                ws.getCell(`B${r}`).value = gv.id || '';
-                ws.getCell(`C${r}`).value = gv.name || '';
-                ws.getCell(`D${r}`).value = gv.donVi || 'Đại học Duy Tân';
-                ws.getCell(`F${r}`).value = gv.role;
-            }
-
-            if (offset < hd.students.length) {
-                const sv = hd.students[offset];
-                ws.getCell(`G${r}`).value = sv.de_tai || '';
-                ws.getCell(`H${r}`).value = sv.ma_sv || '';
-                ws.getCell(`I${r}`).value = sv.ho_ten || '';
-                ws.getCell(`J${r}`).value = sv.lop || '';
-            }
+            const isLastRowOfHD = (offset === totalRows - 1);
+            ws.getRow(r).height = 26;
 
             for (let c = 1; c <= 10; c++) {
                 const cell = ws.getCell(r, c);
-                cell.border = thinBorder;
-                cell.font = { name: 'Times New Roman', size: 11 };
+                cell.border = isLastRowOfHD ? mediumBottomBorder : thinBorder;
+                cell.font = { name: 'Times New Roman', size: 10 };
+                if (zebraFill) cell.fill = zebraFill;
                 if (c === 3 || c === 4 || c === 7 || c === 9) {
                     cell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
                 } else {
                     cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
                 }
             }
-            ws.getRow(r).height = 26;
         }
 
-        // Merge Cột A (HỘI ĐỒNG - đánh số lại 1, 2, 3...)
+        // A. Phân bổ & gộp ô 3 Giảng viên (chia đều totalRows dòng -> không bao giờ dư ô trống kể cả khi có > 3 SV)
+        const baseGvSpan = Math.floor(totalRows / 3);
+        const extraGvRows = totalRows % 3;
+        let currGvRow = startR;
+
+        gvMembers.forEach((gv, idx) => {
+            const span = baseGvSpan + (idx < extraGvRows ? 1 : 0);
+            const gStart = currGvRow;
+            const gEnd = gStart + span - 1;
+
+            ws.getCell(`B${gStart}`).value = gv.id || '';
+            ws.getCell(`B${gStart}`).numFmt = '@';
+            ws.getCell(`C${gStart}`).value = gv.name || '';
+            ws.getCell(`D${gStart}`).value = gv.donVi || 'Đại học Duy Tân';
+            ws.getCell(`F${gStart}`).value = gv.role;
+
+            if (gEnd > gStart) {
+                ['B', 'C', 'D', 'F'].forEach(col => {
+                    ws.mergeCells(`${col}${gStart}:${col}${gEnd}`);
+                });
+            }
+            // Giữ viền đáy đậm nếu khối GV chạm đáy Hội đồng
+            if (gEnd === endR) {
+                ['B', 'C', 'D', 'F'].forEach(col => {
+                    ws.getCell(`${col}${gEnd}`).border = mediumBottomBorder;
+                });
+            }
+
+            currGvRow = gEnd + 1;
+        });
+
+        // B. Phân bổ & gộp ô Sinh viên (tự động gộp nốt các dòng trống nếu svCount < 3, và tự giãn chiều cao nếu đề tài dài)
+        if (svCount === 0) {
+            ['G', 'H', 'I', 'J'].forEach(col => {
+                ws.mergeCells(`${col}${startR}:${col}${endR}`);
+                ws.getCell(`${col}${endR}`).border = mediumBottomBorder;
+            });
+        } else {
+            const baseSvSpan = Math.floor(totalRows / svCount);
+            const extraSvRows = totalRows % svCount;
+            let currSvRow = startR;
+
+            hd.students.forEach((sv, idx) => {
+                const span = baseSvSpan + (idx < extraSvRows ? 1 : 0);
+                const sStart = currSvRow;
+                const sEnd = sStart + span - 1;
+
+                ws.getCell(`G${sStart}`).value = sv.de_tai || '';
+                ws.getCell(`H${sStart}`).value = sv.ma_sv || '';
+                ws.getCell(`H${sStart}`).numFmt = '@';
+                ws.getCell(`I${sStart}`).value = sv.ho_ten || '';
+                ws.getCell(`J${sStart}`).value = sv.lop || '';
+
+                if (sEnd > sStart) {
+                    ['G', 'H', 'I', 'J'].forEach(col => {
+                        ws.mergeCells(`${col}${sStart}:${col}${sEnd}`);
+                    });
+                }
+
+                // Tính chiều cao cần thiết cho tên đề tài & chia đều cho các dòng thuộc SV này
+                const neededHeight = calcTopicHeight(sv.de_tai);
+                const perRowHeight = Math.max(26, Math.ceil(neededHeight / span));
+                for (let r = sStart; r <= sEnd; r++) {
+                    ws.getRow(r).height = Math.max(ws.getRow(r).height || 26, perRowHeight);
+                }
+
+                if (sEnd === endR) {
+                    ['G', 'H', 'I', 'J'].forEach(col => {
+                        ws.getCell(`${col}${sEnd}`).border = mediumBottomBorder;
+                    });
+                }
+
+                currSvRow = sEnd + 1;
+            });
+        }
+
+        // C. Merge Cột A (Số HỘI ĐỒNG) & Cột E (NGÀY BẢO VỆ) xuyên suốt cả khối Hội đồng
         ws.mergeCells(`A${startR}:A${endR}`);
         const cellA = ws.getCell(`A${startR}`);
         cellA.value = hd.finalNumber;
         cellA.font = { name: 'Times New Roman', size: 11, bold: true };
         cellA.alignment = { horizontal: 'center', vertical: 'middle' };
+        ws.getCell(`A${endR}`).border = mediumBottomBorder;
 
-        // Merge Cột E (NGÀY BẢO VỆ - đã gộp các ca bảo vệ nếu có)
         ws.mergeCells(`E${startR}:E${endR}`);
         const cellE = ws.getCell(`E${startR}`);
         cellE.value = hd.mergedTimeText;
         cellE.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+        ws.getCell(`E${endR}`).border = mediumBottomBorder;
 
         rowIdx += totalRows;
     });
