@@ -756,6 +756,7 @@ export async function buildDSDBWorkbook(exportData, meta = {}) {
     rowIdx += 1;
     ws.mergeCells(`H${rowIdx}:J${rowIdx}`);
     const cellDate = ws.getCell(`H${rowIdx}`);
+    cellDate.value = 'Đà Nẵng, ngày ..... tháng ..... năm .......';
     cellDate.font = { name: 'Times New Roman', size: 11, italic: true };
     cellDate.alignment = { horizontal: 'center', vertical: 'middle' };
 
@@ -767,10 +768,10 @@ export async function buildDSDBWorkbook(exportData, meta = {}) {
     cellSignLeft.alignment = { horizontal: 'center', vertical: 'middle' };
 
     ws.mergeCells(`D${rowIdx}:E${rowIdx}`);
-    const cellSignLeft = ws.getCell(`D${rowIdx}`);
-    cellSignLeft.value = 'BGH TRƯỜNG ĐÀO TẠO';
-    cellSignLeft.font = { name: 'Times New Roman', size: 11, bold: true };
-    cellSignLeft.alignment = { horizontal: 'center', vertical: 'middle' };
+    const cellSignBGH = ws.getCell(`D${rowIdx}`);
+    cellSignBGH.value = 'BGH TRƯỜNG ĐÀO TẠO';
+    cellSignBGH.font = { name: 'Times New Roman', size: 11, bold: true };
+    cellSignBGH.alignment = { horizontal: 'center', vertical: 'middle' };
 
     ws.mergeCells(`F${rowIdx}:G${rowIdx}`);
     const cellSignMid = ws.getCell(`F${rowIdx}`);
