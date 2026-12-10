@@ -142,11 +142,12 @@ function parseTimeMinutes(rawTime) {
 }
 
 // Xác định Buổi dựa trên số phút chuẩn (Sáng < 12:00, Chiều 12:00 - 17:59, Tối >= 18:00)
+// Xác định Buổi dựa trên số phút chuẩn (Sáng < 12:00, Chiều 12:00 - 17:29, Tối >= 17:30)
 function detectSessionPeriod(rawTime) {
     const parsed = parseTimeMinutes(rawTime);
     if (!parsed) return null;
     if (parsed.totalMins < 12 * 60) return { label: 'Sáng', code: 'Sang', order: 1 };
-    if (parsed.totalMins < 18 * 60) return { label: 'Chiều', code: 'Chieu', order: 2 };
+    if (parsed.totalMins < (17 * 60 + 30)) return { label: 'Chiều', code: 'Chieu', order: 2 };
     return { label: 'Tối', code: 'Toi', order: 3 };
 }
 
