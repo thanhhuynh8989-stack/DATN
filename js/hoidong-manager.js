@@ -1,9 +1,22 @@
 // js/hoidong-manager.js
 import { validateGVHDConflictWithHD, validateTeacherIsGVHDOfAnyStudent, checkScheduleConflict, isSameTeacher } from './validators.js';
 import { getAdminConfig } from './admin-config.js';
-import { buildMembersSignature, getSessionKey } from './excel-reader.js';
+import { buildMembersSignature } from './excel-reader.js';
 
 let hoidongCount = 0;
+
+function getStrictSessionKey(timeStr) {
+    const clean = String(timeStr || '').trim().toLowerCase().replace('h', ':');
+    const m = clean.match(/(\d{1,2})\s*:\s*(\d{1,2})?/);
+    if (!m) return 'UNSCHEDULED';
+    const hh = parseInt(m[1], 10);
+    const mm = parseInt(m[2] || '0', 10);
+    if (isNaN(hh) || isNaN(mm)) return 'UNSCHEDULED';
+    const totalMins = hh * 60 + mm;
+    if (totalMins < 12 * 60) return 'SANG';
+    if (totalMins < (17 * 60 + 30)) return 'CHIEU'; // 12:00 -> 17:29
+    return 'TOI';                                  // Từ 17:30 trở đi
+}
 
 function findPoolSVItemById(maSV) {
     const target = String(maSV || '').trim().toUpperCase();
@@ -188,10 +201,8 @@ export function createHoiDongBox(titleText = null, initDate = '', initTime = '',
 }
 
 // Hàm hậu xử lý:
-// 1. Gộp các ca bảo vệ trùng (Thành viên + Chức danh, Ngày, Buổi, Phòng)
-// 2. Đánh số Hội đồng nhất quán:
-//    - Nếu preserveExplicitNumbers = true: giữ nguyên số HĐ gốc từ file Excel (cột A), đồng bộ tên "Hội Đồng <Số>"
-//    - Nếu preserveExplicitNumbers = false: đánh số tuần tự 1 -> N (cùng bộ Thành viên + Chức danh thì dùng chung 1 số HĐ)
+// 1. Gộp các ca bảo vệ trùng (Thành viên + Chức danh, Ngày, Buổi, Phòng, Cơ sở)
+// 2. Đánh số Hội đồng nhất quán
 export function finalizeAndRenumberHoiDongs(preserveExplicitNumbers = false) {
     const workspace = document.getElementById('workspace-hd');
     if (!workspace) return [];
@@ -221,22 +232,24 @@ export function finalizeAndRenumberHoiDongs(preserveExplicitNumbers = false) {
         return m ? m[1].trim() : '';
     };
 
-    // Bước A: Gộp ca bảo vệ trùng (Thành viên + Chức danh, Ngày, Buổi, Phòng)
+    // Bước A: Gộp ca bảo vệ trùng (Thành viên + Chức danh, Ngày, Buổi, Phòng, Cơ sở)
     boxes.forEach((box, idx) => {
         const oldTitle = box.querySelector('.hd-title')?.value.trim() || `Hội Đồng ${idx + 1}`;
         const explicitNum = extractExplicitNum(oldTitle);
         const memSig = buildMembersSignature(readBoxMembers(box));
         const dateKey = (box.querySelector('.hd-date')?.value || '').trim();
         const timeVal = (box.querySelector('.hd-time')?.value || '').trim();
-        const sessionKey = getSessionKey(timeVal);
+        const sessionKey = getStrictSessionKey(timeVal);
         const roomKey = (box.querySelector('.hd-room')?.value || '').trim().toUpperCase();
+        const locKey = (box.querySelector('.hd-location')?.value || '').trim().toUpperCase();
 
         const sameSlotTarget = keptBoxes.find(target =>
             memSig &&
             target.memSig === memSig &&
             target.dateKey === dateKey &&
             target.sessionKey === sessionKey &&
-            target.roomKey === roomKey
+            target.roomKey === roomKey &&
+            target.locKey === locKey
         );
 
         if (sameSlotTarget) {
@@ -247,8 +260,9 @@ export function finalizeAndRenumberHoiDongs(preserveExplicitNumbers = false) {
                 targetSVZone?.appendChild(svCard);
             });
 
-            if (!sameSlotTarget.box.querySelector('.hd-time')?.value && timeVal) {
-                sameSlotTarget.box.querySelector('.hd-time').value = timeVal;
+            const targetTimeEl = sameSlotTarget.box.querySelector('.hd-time');
+            if (targetTimeEl && timeVal && (!targetTimeEl.value || timeVal < targetTimeEl.value)) {
+                targetTimeEl.value = timeVal;
             }
             const currLoc = box.querySelector('.hd-location')?.value || '';
             const targetLocEl = sameSlotTarget.box.querySelector('.hd-location');
@@ -257,7 +271,7 @@ export function finalizeAndRenumberHoiDongs(preserveExplicitNumbers = false) {
             }
 
             box.remove();
-            mergeLogs.push(`• Gộp ca bảo vệ của khối #${idx + 1} vào ${sameSlotTarget.oldTitle} (trùng Thành viên, Ngày, Buổi & Phòng).`);
+            mergeLogs.push(`• Gộp ca bảo vệ của khối #${idx + 1} vào ${sameSlotTarget.oldTitle} (trùng Thành viên, Ngày, Buổi, Phòng & Cơ sở).`);
             return;
         }
 
@@ -268,7 +282,8 @@ export function finalizeAndRenumberHoiDongs(preserveExplicitNumbers = false) {
             memSig,
             dateKey,
             sessionKey,
-            roomKey
+            roomKey,
+            locKey
         });
     });
 
@@ -286,7 +301,7 @@ export function finalizeAndRenumberHoiDongs(preserveExplicitNumbers = false) {
             }
         } else if (entry.memSig && sigToNumber.has(entry.memSig)) {
             assignedNum = sigToNumber.get(entry.memSig);
-            mergeLogs.push(`• Khối #${idx + 1} dùng chung thành viên với Hội Đồng ${assignedNum} (khác buổi/phòng) → Đánh số Hội Đồng ${assignedNum}.`);
+            mergeLogs.push(`• Khối #${idx + 1} dùng chung thành viên với Hội Đồng ${assignedNum} (khác buổi/phòng/cơ sở) → Đánh số Hội Đồng ${assignedNum}.`);
         } else {
             assignedNum = String(nextNum++);
             if (entry.memSig) sigToNumber.set(entry.memSig, assignedNum);
@@ -453,7 +468,6 @@ export function renderHoidongFromExcel(parsedHoidongs) {
         });
     });
 
-    // SAU KHI RENDER XONG: Gộp ca trùng và đánh số HĐ nhất quán
     // SAU KHI RENDER XONG: Chỉ chạy gộp/đánh số tự động nếu chưa được chuẩn hóa trước đó
     const mergeLogs = safeParsed.__skipAutoMergeInRenderer
         ? []
