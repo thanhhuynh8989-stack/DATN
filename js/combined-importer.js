@@ -125,11 +125,10 @@ function normalizeExcelTimeValue(raw) {
 }
 
 function detectSessionPeriod(gioStr) {
-    const clean = String(gioStr || '').toLowerCase().replace('h', ':').trim();
-    const hour = parseInt(clean.split(':')[0], 10);
-    if (isNaN(hour)) return 'SANG';
-    if (hour < 12) return 'SANG';
-    if (hour < 17) return 'CHIEU';
+    const parsed = parseTimeRangeMinutes(gioStr);
+    if (!parsed) return 'SANG';
+    if (parsed.startMins < 12 * 60) return 'SANG';
+    if (parsed.startMins < 18 * 60) return 'CHIEU';
     return 'TOI';
 }
 
@@ -140,10 +139,52 @@ function formatSessionLabel(sessionCode) {
 }
 
 function parseMinutesForSort(gioStr) {
-    const clean = String(gioStr || '').toLowerCase().replace('h', ':').trim();
-    const m = clean.match(/(\d{1,2})\s*:\s*(\d{1,2})?/);
-    if (!m) return 9999;
-    return parseInt(m[1], 10) * 60 + parseInt(m[2] || '0', 10);
+    const parsed = parseTimeRangeMinutes(gioStr);
+    return parsed ? parsed.startMins : 9999;
+}
+
+/**
+ * Phân tích chuỗi giờ (VD: "07:30", "7h30", "07:30 - 09:00") thành phút tính từ 00:00
+ */
+function parseTimeRangeMinutes(rawTime) {
+    const str = String(rawTime || '').trim();
+    if (!str || str === '--:--') return null;
+
+    const parts = str.split(/[-–]/).map(s => s.trim()).filter(Boolean);
+    const toMins = (token) => {
+        const m = token.match(/(\d{1,2})\s*[:hH]\s*(\d{1,2})?/);
+        if (!m) return null;
+        const hh = parseInt(m[1], 10);
+        const mm = parseInt(m[2] || '0', 10);
+        if (isNaN(hh) || isNaN(mm) || hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
+        return {
+            mins: hh * 60 + mm,
+            text: `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`
+        };
+    };
+
+    const start = toMins(parts[0]);
+    if (!start) return null;
+    const end = parts[1] ? toMins(parts[1]) : null;
+
+    return {
+        startMins: start.mins,
+        endMins: end ? end.mins : null,
+        display: end ? `${start.text} - ${end.text}` : start.text
+    };
+}
+
+/**
+ * Kiểm tra 2 mốc/khoảng giờ có thực sự trùng nhau không:
+ * - Cùng buổi nhưng khác giờ -> trả về false (KHÔNG trùng lịch)
+ * - Cùng giờ bắt đầu (hoặc 2 khoảng giờ giao nhau) -> trả về true
+ */
+function isTimeSlotConflict(tA, tB) {
+    if (!tA || !tB) return false;
+    if (tA.endMins !== null && tB.endMins !== null) {
+        return tA.startMins < tB.endMins && tB.startMins < tA.endMins;
+    }
+    return tA.startMins === tB.startMins;
 }
 
 function parseVNDateTimestamp(dateStr) {
@@ -257,7 +298,7 @@ export async function parseStrictTeacherMasterFile(file, inputElementToReset = n
  * - Hỗ trợ 2 chế độ:
  *   (A) Có teacherLookupMap (đã tải File Danh sách GV): đối soát chặt chẽ Mã GV & Đơn vị.
  *   (B) Không có teacherLookupMap (bỏ qua File Danh sách GV): tự trích xuất GV từ tên + ký hiệu phân biệt,
- *       kiểm tra mâu thuẫn ký hiệu (có (A)/(B) nhưng nơi khác lại thiếu ký hiệu) và phát hiện nghi vấn trùng tên chấm cùng ca.
+ *       kiểm tra mâu thuẫn ký hiệu (có (A)/(B) nhưng nơi khác lại thiếu ký hiệu) và phát hiện trùng giờ chấm.
  */
 export async function parseAndValidateCombinedAssignment(fileOrRows, teacherLookupMap = null, inputElementToReset = null) {
     const rows = Array.isArray(fileOrRows)
@@ -336,12 +377,11 @@ export async function parseAndValidateCombinedAssignment(fileOrRows, teacherLook
     }
 
     // Nếu chạy chế độ không có File Danh sách GV: tiền quét toàn bộ tên GV để phát hiện mâu thuẫn ký hiệu
-    // VD: dòng 3 ghi "Nguyễn Đức Hoàng (A)" nhưng dòng 15 ghi "Nguyễn Đức Hoàng" (thiếu ký hiệu)
-    const autoTeacherMap = new Map(); // lookupKey -> { maGV, hoTenGV, donVi }
+    const autoTeacherMap = new Map();
     let autoTeacherSeq = 1;
 
     if (!hasMasterList) {
-        const baseNameStats = new Map(); // baseKey -> { taggedNames: Set, untaggedRows: Array }
+        const baseNameStats = new Map();
         for (let r = headerIdx + 1; r < rows.length; r++) {
             const row = rows[r] || [];
             const mssv = String(row[colMap.idxMSSV] || '').trim();
@@ -417,7 +457,6 @@ export async function parseAndValidateCombinedAssignment(fileOrRows, teacherLook
             };
         }
 
-        // Chế độ không có File Danh sách GV: cấp mã tạm nội bộ AUTO_GV_xx theo khóa chuẩn hóa tên + ký hiệu
         if (!autoTeacherMap.has(key)) {
             const tempId = `AUTO_GV_${String(autoTeacherSeq++).padStart(3, '0')}`;
             autoTeacherMap.set(key, {
@@ -585,7 +624,7 @@ export async function parseAndValidateCombinedAssignment(fileOrRows, teacherLook
 
     // Đối soát toàn bộ Mã SV & Họ tên SV với DANH_SACH_SV_TOAN_TRUONG.xlsx
     const schoolCheck = await validateStudentsAgainstSchoolMaster(
-        studentList.map((sv, idx) => ({
+        studentList.map((sv) => ({
             maSV: sv.maSV,
             hoTen: sv.hoTenSV,
             location: `MSSV ${sv.maSV}`
@@ -739,11 +778,14 @@ export async function parseAndValidateCombinedAssignment(fileOrRows, teacherLook
         renderedSlots.push(...groupSlots);
     });
 
-    // Kiểm tra cảnh báo trùng lịch chấm cùng ca (Ngày + Buổi) giữa các Hội đồng khác nhau
-    // Đặc biệt hữu ích khi không có Danh sách GV để phát hiện 2 người trùng tên nhưng quên gắn (A)/(B)
-    const scheduleClashMap = new Map(); // "ngay|session|maGV" -> Array<{ soHD, phongBV, hoTenGV, role }>
+    // Kiểm tra cảnh báo trùng lịch chấm theo CÙNG NGÀY + TRÙNG GIỜ CỤ THỂ giữa các Hội đồng khác nhau
+    // (Nếu cùng ngày, cùng buổi nhưng KHÁC GIỜ thì hợp lệ -> không cảnh báo)
+    const scheduleByTeacherDate = new Map(); // "ngay|maGV" -> Array<{ soHD, phongBV, diaDiemBV, hoTenGV, role, ngayBV, gioBV, timeObj }>
     renderedSlots.forEach(slot => {
         if (!slot.ngayBV) return;
+        const timeObj = parseTimeRangeMinutes(slot.gioBV);
+        if (!timeObj) return; // Chưa xếp giờ cụ thể thì không kết luận trùng giờ
+
         const members = [
             slot.ct ? { ...slot.ct, role: 'Chủ tịch' } : null,
             slot.pb ? { ...slot.pb, role: 'Phản biện' } : null,
@@ -751,32 +793,54 @@ export async function parseAndValidateCombinedAssignment(fileOrRows, teacherLook
         ].filter(Boolean);
 
         members.forEach(m => {
-            const clashKey = `${slot.ngayBV}__${slot.sessionCode}__${m.maGV.toUpperCase()}`;
-            if (!scheduleClashMap.has(clashKey)) {
-                scheduleClashMap.set(clashKey, []);
+            const key = `${slot.ngayBV}__${m.maGV.toUpperCase()}`;
+            if (!scheduleByTeacherDate.has(key)) {
+                scheduleByTeacherDate.set(key, []);
             }
-            scheduleClashMap.get(clashKey).push({
+            scheduleByTeacherDate.get(key).push({
                 soHD: slot.soHD,
                 phongBV: slot.phongBV,
+                diaDiemBV: slot.diaDiemBV,
                 hoTenGV: m.hoTenGV,
                 role: m.role,
                 ngayBV: slot.ngayBV,
-                sessionLabel: formatSessionLabel(slot.sessionCode)
+                gioBV: slot.gioBV,
+                timeObj
             });
         });
     });
 
-    scheduleClashMap.forEach((entries) => {
-        const distinctHDs = new Set(entries.map(e => `${e.soHD}_${e.phongBV}`));
-        if (distinctHDs.size > 1) {
-            const first = entries[0];
-            const places = entries.map(e => `HĐ ${e.soHD} (${e.role}${e.phongBV ? `, Phòng ${e.phongBV}` : ''})`).join(' và ');
-            const extraHint = !hasMasterList
-                ? ' (Nếu đây là 2 giảng viên khác nhau trùng họ tên, hãy thêm ký hiệu (A)/(B) hoặc tải kèm File Danh sách GV!)'
-                : '';
-            consistencyWarnings.unshift(
-                `• ⚠️ Trùng lịch chấm cùng ca: GV "${first.hoTenGV}" xuất hiện tại ${places} vào ${first.sessionLabel} ngày ${first.ngayBV}${extraHint}`
-            );
+    const reportedConflictPairs = new Set();
+    scheduleByTeacherDate.forEach((entries) => {
+        if (entries.length < 2) return;
+        for (let i = 0; i < entries.length; i++) {
+            for (let j = i + 1; j < entries.length; j++) {
+                const a = entries[i];
+                const b = entries[j];
+                if (a.soHD === b.soHD && a.phongBV === b.phongBV) continue;
+                if (!isTimeSlotConflict(a.timeObj, b.timeObj)) continue;
+
+                const pairKey = [
+                    a.hoTenGV.toUpperCase(),
+                    a.ngayBV,
+                    Math.min(a.timeObj.startMins, b.timeObj.startMins),
+                    [a.soHD, b.soHD].sort().join('|')
+                ].join('__');
+
+                if (reportedConflictPairs.has(pairKey)) continue;
+                reportedConflictPairs.add(pairKey);
+
+                const timeLabel = a.timeObj.display === b.timeObj.display
+                    ? `lúc ${a.timeObj.display}`
+                    : `khung giờ ${a.timeObj.display} và ${b.timeObj.display}`;
+                const extraHint = !hasMasterList
+                    ? ' (Nếu đây là 2 giảng viên khác nhau trùng họ tên, hãy thêm ký hiệu (A)/(B) hoặc tải kèm File Danh sách GV!)'
+                    : '';
+
+                consistencyWarnings.unshift(
+                    `• ⚠️ Trùng giờ chấm: GV "${a.hoTenGV}" xuất hiện đồng thời tại HĐ ${a.soHD} (${a.role}${a.phongBV ? `, Phòng ${a.phongBV}` : ''}) và HĐ ${b.soHD} (${b.role}${b.phongBV ? `, Phòng ${b.phongBV}` : ''}) ${timeLabel} ngày ${a.ngayBV}${extraHint}`
+                );
+            }
         }
     });
 
@@ -963,7 +1027,6 @@ export function initCombinedImportWorkflow() {
     const runCombinedPipeline = async () => {
         if (!cachedTeacherMaster && !cachedCombinedRows) return;
 
-        // Nếu người dùng CÓ chọn File Danh sách GV và file đó có lỗi nội bộ -> chặn trước
         if (cachedTeacherMaster && cachedTeacherMaster.internalErrors.length > 0) {
             clearRenderedWorkspace();
             showStatusAlert(
@@ -974,7 +1037,6 @@ export function initCombinedImportWorkflow() {
             return;
         }
 
-        // Nếu mới chỉ chọn File Danh sách GV mà chưa chọn File Phân công tổng hợp
         if (cachedTeacherMaster && !cachedCombinedRows) {
             showStatusAlert(
                 'info',
@@ -983,7 +1045,6 @@ export function initCombinedImportWorkflow() {
             return;
         }
 
-        // Chạy đối soát File Phân công tổng hợp (gồm cả đối soát SV toàn trường & GV có/không có Danh sách GV)
         const lookupMap = cachedTeacherMaster ? cachedTeacherMaster.lookupMap : null;
         const result = await parseAndValidateCombinedAssignment(cachedCombinedRows, lookupMap);
 
@@ -1012,7 +1073,6 @@ export function initCombinedImportWorkflow() {
 
         const checkLogs = renderHoidongFromExcel(result.parsedHoidongs);
 
-        // Ẩn mã tạm AUTO_GV_xxx trong thẻ GV vừa vẽ trong các khung Hội đồng
         document.querySelectorAll('.box-hoidong .dropzone-gv .card-item').forEach(cardEl => {
             const id = cardEl.getAttribute('data-id') || '';
             if (/^AUTO_GV_/i.test(id)) {
