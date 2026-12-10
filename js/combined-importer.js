@@ -127,9 +127,9 @@ function normalizeExcelTimeValue(raw) {
 function detectSessionPeriod(gioStr) {
     const parsed = parseTimeRangeMinutes(gioStr);
     if (!parsed) return 'SANG';
-    if (parsed.startMins < 12 * 60) return 'SANG';
-    if (parsed.startMins < 18 * 60) return 'CHIEU';
-    return 'TOI';
+    if (parsed.startMins < 12 * 60) return 'SANG';             // Trước 12:00 -> Buổi Sáng
+    if (parsed.startMins < (17 * 60 + 30)) return 'CHIEU';    // 12:00 đến 17:29 -> Buổi Chiều
+    return 'TOI';                                             // Từ 17:30 trở đi -> Buổi Tối
 }
 
 function formatSessionLabel(sessionCode) {
