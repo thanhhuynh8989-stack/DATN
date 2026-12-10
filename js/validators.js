@@ -137,17 +137,18 @@ export function validateTeacherIsGVHDOfAnyStudent(gvName, hdBox, gvId = '') {
 }
 
 // Kiểm tra cảnh báo trùng lịch GV ở HĐ khác (Cùng Ngày + Giờ)
+// Kiểm tra cảnh báo trùng lịch GV ở HĐ khác (Cùng Ngày + Cùng Giờ cụ thể; khác giờ trong cùng buổi là hợp lệ)
 export function checkScheduleConflict(gvId, gvName, currBox) {
-    const thisDate = currBox.querySelector('.hd-date')?.value;
-    const thisTime = currBox.querySelector('.hd-time')?.value;
+    const thisDate = (currBox.querySelector('.hd-date')?.value || '').trim();
+    const thisTime = (currBox.querySelector('.hd-time')?.value || '').trim();
 
     if (!thisDate || !thisTime) return false;
 
     const allHDs = document.querySelectorAll('.box-hoidong');
     for (let hd of allHDs) {
         if (hd.id === currBox.id) continue;
-        const thatDate = hd.querySelector('.hd-date')?.value;
-        const thatTime = hd.querySelector('.hd-time')?.value;
+        const thatDate = (hd.querySelector('.hd-date')?.value || '').trim();
+        const thatTime = (hd.querySelector('.hd-time')?.value || '').trim();
 
         if (thatDate === thisDate && thatTime === thisTime) {
             const otherGVNodes = hd.querySelectorAll('.dropzone-gv .card-item');
