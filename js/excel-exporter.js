@@ -29,12 +29,67 @@ function calcNganhRowHeight(lines, baseHeight = 20, lineHeight = 16, maxCharsPer
     return Math.max(baseHeight, visualLines * lineHeight + 6);
 }
 
+/**
+ * Lớp hậu xử lý trước khi xuất file Bảng điểm:
+ * - Mở khóa (locked: false) toàn bộ các ô nhập liệu thông thường (cột điểm thành phần, thông tin...)
+ * - Khóa bảo vệ (locked: true) riêng các cột K, L, M (công thức tính ĐHĐ 70%, Điểm TK Số, Điểm TK Chữ)
+ * - Kích hoạt bảo vệ Sheet với mật khẩu "1234"
+ */
+async function protectColumnsKLMInReportWorkbook(workbook, password = '1234') {
+    const LOCKED_COLS = new Set([11, 12, 13]); // Cột K (11), L (12), M (13)
+
+    for (const ws of workbook.worksheets) {
+        const maxRow = Math.max(ws.rowCount || 0, 50);
+        const maxCol = Math.max(ws.columnCount || 0, 15);
+
+        // 1. Mặc định mở khóa toàn bộ các cột để thư ký/giảng viên nhập điểm bình thường
+        for (let c = 1; c <= maxCol; c++) {
+            const colObj = ws.getColumn(c);
+            colObj.protection = { locked: LOCKED_COLS.has(c) };
+        }
+
+        // 2. Thiết lập tường minh từng ô: chỉ khóa cột K, L, M; các cột khác mở khóa
+        for (let r = 1; r <= maxRow; r++) {
+            const row = ws.getRow(r);
+            for (let c = 1; c <= maxCol; c++) {
+                const cell = row.getCell(c);
+                const shouldLock = LOCKED_COLS.has(c);
+                cell.protection = {
+                    locked: shouldLock,
+                    hidden: false
+                };
+            }
+        }
+
+        // 3. Bật khóa bảo vệ Sheet với mật khẩu "1234"
+        await ws.protect(password, {
+            selectLockedCells: true,
+            selectUnlockedCells: true,
+            formatCells: false,
+            formatColumns: false,
+            formatRows: false,
+            insertColumns: false,
+            insertRows: false,
+            insertHyperlinks: false,
+            deleteColumns: false,
+            deleteRows: false,
+            sort: false,
+            autoFilter: false,
+            pivotTables: false
+        });
+    }
+}
+
 export async function exportExcelReport(exportData, meta = {}) {
     if (typeof ExcelJS === 'undefined') {
         alert("Thiếu thư viện ExcelJS từ lib/exceljs.min.js");
         return;
     }
     const workbook = await buildExcelReportWorkbook(exportData, meta);
+
+    // Chèn lớp hậu xử lý khóa riêng cột K, L, M với mật khẩu 1234 ngay trước khi xuất file
+    await protectColumnsKLMInReportWorkbook(workbook, '1234');
+
     const buffer = await workbook.xlsx.writeBuffer();
     const blob = new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
     saveAs(blob, "Bang_Diem_Tong_Hop_DATN.xlsx");
