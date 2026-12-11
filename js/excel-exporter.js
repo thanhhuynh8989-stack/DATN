@@ -564,16 +564,19 @@ export async function buildExcelReportWorkbook(exportData, meta = {}) {
                     rules: [
                         {
                             type: 'expression',
+                            priority: 1,
                             formulae: [
-                                `AND(COUNT($G$${startR}:$J$${startR})>=2, OR(AND(ISNUMBER($G$${startR}),ABS($G$${startR}-$K$${startR})>1), AND(ISNUMBER($H$${startR}),ABS($H$${startR}-$K$${startR})>1), AND(ISNUMBER($I$${startR}),ABS($I$${startR}-$K$${startR})>1), AND(ISNUMBER($J$${startR}),ABS($J$${startR}-$K$${startR})>1)))`
+                                `AND(COUNT($G${startR}:$J${startR})>=2, OR(AND(ISNUMBER($G${startR}),ABS($G${startR}-$K${startR})>1), AND(ISNUMBER($H${startR}),ABS($H${startR}-$K${startR})>1), AND(ISNUMBER($I${startR}),ABS($I${startR}-$K${startR})>1), AND(ISNUMBER($J${startR}),ABS($J${startR}-$K${startR})>1)))`
                             ],
                             style: {
                                 fill: {
                                     type: 'pattern',
                                     pattern: 'solid',
+                                    fgColor: { argb: 'FFFFF2CC' }, // Bắt buộc phải có fgColor để Excel tô nền đặc
                                     bgColor: { argb: 'FFFFF2CC' }
                                 },
                                 font: {
+                                    name: 'Times New Roman',
                                     color: { argb: 'FFC00000' },
                                     bold: true
                                 }
