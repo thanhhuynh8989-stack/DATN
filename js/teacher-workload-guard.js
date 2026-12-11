@@ -4,6 +4,7 @@
 // - Buổi Chiều (12:00 - 17:29): tối đa 8 ca
 // - Buổi Tối (>= 17:30): tối đa 6 ca
 // - Chưa có giờ cụ thể / Tổng cả ngày: tối đa 22 ca/ngày
+// Hiển thị chính xác vị trí dòng SV trong file Excel upload để giáo vụ tra cứu nhanh.
 
 export const WORKLOAD_LIMITS = {
     SANG: 8,
@@ -53,13 +54,19 @@ function parseVNDateSortValue(dateStr) {
     return new Date(Number(p[2]), Number(p[1]) - 1, Number(p[0])).getTime();
 }
 
+function createEmptyBucket() {
+    return {
+        count: 0,
+        svKeys: new Set(),
+        details: [],
+        rowEntries: [] // Array<{ rowNum: number|null, maSV: string, hoTenSV: string, soHD: string, role: string, gioBV: string }>
+    };
+}
+
 /**
  * Phân tích tải chấm của từng Giảng viên từ danh sách slots/hội đồng đã đọc
- * @param {Array} slots - Danh sách khung Hội đồng ({ soHD, ngayBV, gioBV, phongBV, ct, pb, tk, sinhViens })
- * @returns {{ violations: Array, allTeacherStats: Array }}
  */
 export function evaluateTeacherWorkloadFromSlots(slots = []) {
-    // Map: teacherKey -> { maGV, hoTenGV, donVi, dates: Map<ngayBV, DateStat> }
     const teacherMap = new Map();
 
     const ensureTeacherDateStat = (gvObj, ngayKey) => {
@@ -80,11 +87,11 @@ export function evaluateTeacherWorkloadFromSlots(slots = []) {
         if (!tRec.dates.has(ngayKey)) {
             tRec.dates.set(ngayKey, {
                 ngayBV: ngayKey,
-                SANG: { count: 0, svKeys: new Set(), details: [] },
-                CHIEU: { count: 0, svKeys: new Set(), details: [] },
-                TOI: { count: 0, svKeys: new Set(), details: [] },
-                UNSCHEDULED: { count: 0, svKeys: new Set(), details: [] },
-                TOTAL_DAY: { count: 0, svKeys: new Set(), details: [] }
+                SANG: createEmptyBucket(),
+                CHIEU: createEmptyBucket(),
+                TOI: createEmptyBucket(),
+                UNSCHEDULED: createEmptyBucket(),
+                TOTAL_DAY: createEmptyBucket()
             });
         }
         return tRec.dates.get(ngayKey);
@@ -103,9 +110,9 @@ export function evaluateTeacherWorkloadFromSlots(slots = []) {
 
         svList.forEach((sv, idx) => {
             const svUnique = String(sv.maSV || `${slot.soHD}_${idx}`).trim().toUpperCase();
-            // Ưu tiên giờ riêng của từng SV nếu có, nếu không lấy giờ chung của slot HĐ
             const effectiveGio = String(sv.gioBV || slot.gioBV || '').trim();
             const periodCode = classifyPeriod(effectiveGio);
+            const excelRowNum = Number.isFinite(Number(sv.excelRowNum)) ? Number(sv.excelRowNum) : null;
 
             members.forEach(m => {
                 const dateStat = ensureTeacherDateStat(m, ngayKey);
@@ -113,10 +120,19 @@ export function evaluateTeacherWorkloadFromSlots(slots = []) {
                 const dayBucket = dateStat.TOTAL_DAY;
 
                 const detailLabel = `HĐ ${slot.soHD} (${m.role}${effectiveGio ? ` - ${effectiveGio}` : ''})`;
+                const entryObj = {
+                    rowNum: excelRowNum,
+                    maSV: sv.maSV || '',
+                    hoTenSV: sv.hoTenSV || sv.hoTen || '',
+                    soHD: slot.soHD,
+                    role: m.role,
+                    gioBV: effectiveGio
+                };
 
                 if (!bucket.svKeys.has(svUnique)) {
                     bucket.svKeys.add(svUnique);
                     bucket.count++;
+                    bucket.rowEntries.push(entryObj);
                     if (!bucket.details.includes(detailLabel)) {
                         bucket.details.push(detailLabel);
                     }
@@ -125,6 +141,7 @@ export function evaluateTeacherWorkloadFromSlots(slots = []) {
                 if (!dayBucket.svKeys.has(svUnique)) {
                     dayBucket.svKeys.add(svUnique);
                     dayBucket.count++;
+                    dayBucket.rowEntries.push(entryObj);
                     if (!dayBucket.details.includes(detailLabel)) {
                         dayBucket.details.push(detailLabel);
                     }
@@ -135,6 +152,14 @@ export function evaluateTeacherWorkloadFromSlots(slots = []) {
 
     const violations = [];
     const allTeacherStats = [];
+
+    const sortRowEntries = (entries) => {
+        return [...entries].sort((a, b) => {
+            const ra = a.rowNum ?? Number.MAX_SAFE_INTEGER;
+            const rb = b.rowNum ?? Number.MAX_SAFE_INTEGER;
+            return ra - rb;
+        });
+    };
 
     teacherMap.forEach(tRec => {
         const sortedDates = Array.from(tRec.dates.values()).sort(
@@ -153,7 +178,7 @@ export function evaluateTeacherWorkloadFromSlots(slots = []) {
                 tongNgay: dStat.TOTAL_DAY.count
             });
 
-            // 1. Kiểm tra Buổi Sáng (> 8 ca)
+            // 1. Buổi Sáng (> 8 ca)
             if (dStat.SANG.count > WORKLOAD_LIMITS.SANG) {
                 violations.push({
                     maGV: tRec.maGV,
@@ -163,11 +188,12 @@ export function evaluateTeacherWorkloadFromSlots(slots = []) {
                     periodLabel: getPeriodDisplayName('SANG'),
                     actualCount: dStat.SANG.count,
                     maxLimit: WORKLOAD_LIMITS.SANG,
-                    details: dStat.SANG.details
+                    details: dStat.SANG.details,
+                    rowEntries: sortRowEntries(dStat.SANG.rowEntries)
                 });
             }
 
-            // 2. Kiểm tra Buổi Chiều (> 8 ca)
+            // 2. Buổi Chiều (> 8 ca)
             if (dStat.CHIEU.count > WORKLOAD_LIMITS.CHIEU) {
                 violations.push({
                     maGV: tRec.maGV,
@@ -177,11 +203,12 @@ export function evaluateTeacherWorkloadFromSlots(slots = []) {
                     periodLabel: getPeriodDisplayName('CHIEU'),
                     actualCount: dStat.CHIEU.count,
                     maxLimit: WORKLOAD_LIMITS.CHIEU,
-                    details: dStat.CHIEU.details
+                    details: dStat.CHIEU.details,
+                    rowEntries: sortRowEntries(dStat.CHIEU.rowEntries)
                 });
             }
 
-            // 3. Kiểm tra Buổi Tối (> 6 ca)
+            // 3. Buổi Tối (> 6 ca)
             if (dStat.TOI.count > WORKLOAD_LIMITS.TOI) {
                 violations.push({
                     maGV: tRec.maGV,
@@ -191,12 +218,12 @@ export function evaluateTeacherWorkloadFromSlots(slots = []) {
                     periodLabel: getPeriodDisplayName('TOI'),
                     actualCount: dStat.TOI.count,
                     maxLimit: WORKLOAD_LIMITS.TOI,
-                    details: dStat.TOI.details
+                    details: dStat.TOI.details,
+                    rowEntries: sortRowEntries(dStat.TOI.rowEntries)
                 });
             }
 
-            // 4. Kiểm tra dòng chưa điền giờ cụ thể (> 22 ca/ngày)
-            // Hoặc tổng cả ngày (cộng dồn tất cả các buổi) vượt quá 22 ca/ngày
+            // 4. Chưa điền giờ cụ thể (> 22 ca/ngày) hoặc Tổng cả ngày (> 22 ca/ngày)
             if (dStat.UNSCHEDULED.count > WORKLOAD_LIMITS.NGAY) {
                 violations.push({
                     maGV: tRec.maGV,
@@ -206,7 +233,8 @@ export function evaluateTeacherWorkloadFromSlots(slots = []) {
                     periodLabel: 'Cả ngày (Chưa điền giờ)',
                     actualCount: dStat.UNSCHEDULED.count,
                     maxLimit: WORKLOAD_LIMITS.NGAY,
-                    details: dStat.UNSCHEDULED.details
+                    details: dStat.UNSCHEDULED.details,
+                    rowEntries: sortRowEntries(dStat.UNSCHEDULED.rowEntries)
                 });
             } else if (dStat.TOTAL_DAY.count > WORKLOAD_LIMITS.NGAY) {
                 violations.push({
@@ -217,13 +245,13 @@ export function evaluateTeacherWorkloadFromSlots(slots = []) {
                     periodLabel: `Tổng cả ngày (Sáng ${dStat.SANG.count} + Chiều ${dStat.CHIEU.count} + Tối ${dStat.TOI.count})`,
                     actualCount: dStat.TOTAL_DAY.count,
                     maxLimit: WORKLOAD_LIMITS.NGAY,
-                    details: dStat.TOTAL_DAY.details
+                    details: dStat.TOTAL_DAY.details,
+                    rowEntries: sortRowEntries(dStat.TOTAL_DAY.rowEntries)
                 });
             }
         });
     });
 
-    // Sắp xếp cảnh báo theo Ngày -> Tên GV
     violations.sort((a, b) => {
         const dDiff = parseVNDateSortValue(a.ngayBV) - parseVNDateSortValue(b.ngayBV);
         if (dDiff !== 0) return dDiff;
@@ -234,9 +262,38 @@ export function evaluateTeacherWorkloadFromSlots(slots = []) {
 }
 
 /**
+ * Định dạng danh sách dòng SV trong file Excel cho từng vi phạm,
+ * đánh dấu đỏ các dòng bắt đầu vượt ngưỡng định mức (từ vị trí maxLimit + 1 trở đi)
+ */
+function formatExcelRowBadgesHtml(rowEntries = [], maxLimit = 8) {
+    if (!Array.isArray(rowEntries) || rowEntries.length === 0) {
+        return '<span class="text-muted fst-italic">Không xác định</span>';
+    }
+
+    const validNums = rowEntries
+        .map(e => e.rowNum)
+        .filter(n => Number.isFinite(n));
+    const quickLineSummary = validNums.length > 0
+        ? `<div class="fw-semibold text-dark mb-1">Dòng Excel: <span class="font-monospace">${validNums.join(', ')}</span></div>`
+        : '';
+
+    const tagsHtml = rowEntries.map((item, idx) => {
+        const isOverflow = idx >= maxLimit;
+        const rowLabel = Number.isFinite(item.rowNum) ? `Dòng ${item.rowNum}` : `SV #${idx + 1}`;
+        const svInfo = item.maSV ? ` (${item.maSV})` : '';
+        const titleTip = `${rowLabel} - ${item.hoTenSV} (${item.maSV}) | HĐ ${item.soHD} - ${item.role}${item.gioBV ? ` lúc ${item.gioBV}` : ''}`;
+
+        if (isOverflow) {
+            return `<span class="badge bg-danger text-white me-1 mb-1 font-monospace" title="${escapeHtml(titleTip)}">⚠️ ${escapeHtml(rowLabel)}${escapeHtml(svInfo)}</span>`;
+        }
+        return `<span class="badge bg-light text-secondary border me-1 mb-1 font-monospace" title="${escapeHtml(titleTip)}">${escapeHtml(rowLabel)}${escapeHtml(svInfo)}</span>`;
+    }).join('');
+
+    return `${quickLineSummary}<div class="d-flex flex-wrap">${tagsHtml}</div>`;
+}
+
+/**
  * Render hộp cảnh báo màu đỏ trực tiếp trên giao diện (ngay dưới thanh trạng thái nạp file)
- * @param {Array} violations - Danh sách vi phạm định mức trả về từ evaluateTeacherWorkloadFromSlots
- * @param {HTMLElement|null} anchorElement - Phần tử neo để chèn hộp cảnh báo ngay bên dưới
  */
 export function renderTeacherWorkloadAlertUI(violations = [], anchorElement = null) {
     const EXISTING_ID = 'teacher-workload-danger-box';
@@ -252,6 +309,7 @@ export function renderTeacherWorkloadAlertUI(violations = [], anchorElement = nu
         const isTempId = !v.maGV || /^AUTO_GV_/i.test(v.maGV);
         const maDisplay = isTempId ? '' : ` <span class="badge bg-light text-dark border font-monospace">${escapeHtml(v.maGV)}</span>`;
         const overCount = v.actualCount - v.maxLimit;
+        const excelRowsCellHtml = formatExcelRowBadgesHtml(v.rowEntries, v.maxLimit);
 
         return `
             <tr>
@@ -263,6 +321,7 @@ export function renderTeacherWorkloadAlertUI(violations = [], anchorElement = nu
                     <span class="badge bg-danger fs-6">${v.actualCount} / ${v.maxLimit} ca</span>
                     <div class="text-danger fw-bold" style="font-size: 0.72rem;">(Vượt +${overCount} ca)</div>
                 </td>
+                <td>${excelRowsCellHtml}</td>
                 <td class="small text-muted">${escapeHtml(v.details.join(' ; '))}</td>
             </tr>
         `;
@@ -280,7 +339,10 @@ export function renderTeacherWorkloadAlertUI(violations = [], anchorElement = nu
                     Thu gọn ▲
                 </button>
             </div>
-            <div id="teacher-workload-details" class="table-responsive mt-2 bg-white rounded border border-danger-subtle" style="max-height: 240px; overflow-y: auto;">
+            <div class="small text-danger-emphasis mt-1">
+                * Các nhãn màu đỏ <span class="badge bg-danger font-monospace">⚠️ Dòng ...</span> đánh dấu những dòng SV bắt đầu vượt định mức trong file Excel upload (rê chuột vào từng thẻ để xem họ tên SV & giờ chấm).
+            </div>
+            <div id="teacher-workload-details" class="table-responsive mt-2 bg-white rounded border border-danger-subtle" style="max-height: 280px; overflow-y: auto;">
                 <table class="table table-sm table-hover table-bordered align-middle mb-0 small">
                     <thead class="table-danger sticky-top">
                         <tr>
@@ -289,6 +351,7 @@ export function renderTeacherWorkloadAlertUI(violations = [], anchorElement = nu
                             <th>Ngày chấm</th>
                             <th>Buổi / Khung tính</th>
                             <th class="text-center">Số ca / Định mức</th>
+                            <th style="min-width: 240px;">Vị trí dòng SV trong file Excel</th>
                             <th>Chi tiết Hội đồng & Vai trò</th>
                         </tr>
                     </thead>
