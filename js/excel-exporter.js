@@ -31,29 +31,42 @@ function calcNganhRowHeight(lines, baseHeight = 20, lineHeight = 16, maxCharsPer
 
 /**
  * Lớp hậu xử lý trước khi xuất file Bảng điểm:
- * - Mở khóa (locked: false) toàn bộ các ô nhập liệu thông thường (cột điểm thành phần, thông tin...)
- * - Khóa bảo vệ (locked: true) riêng các cột K, L, M (công thức tính ĐHĐ 70%, Điểm TK Số, Điểm TK Chữ)
+ * - Mở khóa (locked: false) toàn bộ Header (dòng 1 -> 8), Footer chữ ký và các cột nhập điểm
+ * - CHỈ khóa bảo vệ (locked: true) cột K, L, M trong vùng dữ liệu Sinh viên (từ dòng 9 đến trước Footer)
  * - Kích hoạt bảo vệ Sheet với mật khẩu "1234"
  */
 async function protectColumnsKLMInReportWorkbook(workbook, password = '1234') {
     const LOCKED_COLS = new Set([11, 12, 13]); // Cột K (11), L (12), M (13)
 
     for (const ws of workbook.worksheets) {
-        const maxRow = Math.max(ws.rowCount || 0, 50);
+        const maxRow = Math.max(ws.rowCount || 0, 20);
         const maxCol = Math.max(ws.columnCount || 0, 15);
 
-        // 1. Mặc định mở khóa toàn bộ các cột để thư ký/giảng viên nhập điểm bình thường
+        // Xác định dòng bắt đầu của Footer ("Đà Nẵng, ngày ...") để không khóa vùng chữ ký
+        let footerStartRow = maxRow + 1;
+        for (let r = 9; r <= maxRow; r++) {
+            const valL = String(ws.getRow(r).getCell(12).value || '').trim();
+            if (valL.startsWith('Đà Nẵng, ngày')) {
+                footerStartRow = r;
+                break;
+            }
+        }
+        const dataStartRow = 9;
+        const dataEndRow = Math.max(dataStartRow - 1, footerStartRow - 2);
+
+        // 1. Mặc định mở khóa toàn bộ các cột
         for (let c = 1; c <= maxCol; c++) {
-            const colObj = ws.getColumn(c);
-            colObj.protection = { locked: LOCKED_COLS.has(c) };
+            ws.getColumn(c).protection = { locked: false };
         }
 
-        // 2. Thiết lập tường minh từng ô: chỉ khóa cột K, L, M; các cột khác mở khóa
+        // 2. Chỉ khóa cột K, L, M nằm trong vùng dữ liệu Sinh viên [dataStartRow .. dataEndRow]
         for (let r = 1; r <= maxRow; r++) {
             const row = ws.getRow(r);
+            const isStudentDataRow = (r >= dataStartRow && r <= dataEndRow);
+
             for (let c = 1; c <= maxCol; c++) {
                 const cell = row.getCell(c);
-                const shouldLock = LOCKED_COLS.has(c);
+                const shouldLock = isStudentDataRow && LOCKED_COLS.has(c);
                 cell.protection = {
                     locked: shouldLock,
                     hidden: false
@@ -510,11 +523,32 @@ export async function buildExcelReportWorkbook(exportData, meta = {}) {
                     ws.mergeCells(`${col}${startR}:${col}${endR}`);
                 });
 
+                // Kiểm tra chênh lệch điểm thành viên HĐ (CT, PB, TK) so với ĐTB Hội đồng (avgHD)
+                const hasScoreDeviationOver1 = (avgHD !== null && hdScores.length >= 2)
+                    ? hdScores.some(sc => Math.abs(sc - avgHD) > 1.0001)
+                    : false;
+
+                const deviationFill = {
+                    type: 'pattern',
+                    pattern: 'solid',
+                    fgColor: { argb: 'FFFFF2CC' } // Vàng cam nhạt nổi bật
+                };
+
                 for (let r = startR; r <= endR; r++) {
                     for (let col = 1; col <= 13; col++) {
                         const cell = ws.getCell(r, col);
                         cell.border = thinBorder;
-                        cell.font = { name: 'Times New Roman', size: 10, bold: false };
+                        cell.font = {
+                            name: 'Times New Roman',
+                            size: 10,
+                            bold: hasScoreDeviationOver1 && (col >= 7 && col <= 11),
+                            color: (hasScoreDeviationOver1 && col >= 7 && col <= 11)
+                                ? { argb: 'FFC00000' } // Chữ đỏ đậm ở cụm điểm HĐ bị lệch
+                                : undefined
+                        };
+                        if (hasScoreDeviationOver1) {
+                            cell.fill = deviationFill;
+                        }
                         if (col === 3 || col === 5) {
                             cell.alignment = { horizontal: 'left', vertical: 'middle' };
                         } else {
@@ -522,6 +556,32 @@ export async function buildExcelReportWorkbook(exportData, meta = {}) {
                         }
                     }
                 }
+
+                // Gắn thêm Conditional Formatting động để khi Thư ký gõ điểm trực tiếp trên Excel
+                // nếu có điểm thành viên lệch > 1.0 so với ĐTB (ô K) thì cả dòng SV tự động highlight
+                ws.addConditionalFormatting({
+                    ref: `A${startR}:M${endR}`,
+                    rules: [
+                        {
+                            type: 'expression',
+                            formulae: [
+                                `AND(COUNT($G$${startR}:$J$${startR})>=2, OR(AND(ISNUMBER($G$${startR}),ABS($G$${startR}-$K$${startR})>1), AND(ISNUMBER($H$${startR}),ABS($H$${startR}-$K$${startR})>1), AND(ISNUMBER($I$${startR}),ABS($I$${startR}-$K$${startR})>1), AND(ISNUMBER($J$${startR}),ABS($J$${startR}-$K$${startR})>1)))`
+                            ],
+                            style: {
+                                fill: {
+                                    type: 'pattern',
+                                    pattern: 'solid',
+                                    bgColor: { argb: 'FFFFF2CC' }
+                                },
+                                font: {
+                                    color: { argb: 'FFC00000' },
+                                    bold: true
+                                }
+                            }
+                        }
+                    ]
+                });
+                
                 currentRow += 3;
             });
 
