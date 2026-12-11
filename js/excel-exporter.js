@@ -556,6 +556,33 @@ export async function buildExcelReportWorkbook(exportData, meta = {}) {
                         }
                     }
                 }
+
+                // Gắn Conditional Formatting chuẩn OOXML (không dùng OFFSET để tránh lỗi Repair của Excel)
+                // Khóa tuyệt đối vào dòng gốc startR của cụm 3 dòng hợp nhất A..M
+                ws.addConditionalFormatting({
+                    ref: `$A$${startR}:$M$${endR}`,
+                    rules: [
+                        {
+                            type: 'expression',
+                            priority: 1,
+                            formulae: [
+                                `AND(COUNT($G$${startR}:$J$${startR})>=2,OR(AND(ISNUMBER($G$${startR}),ABS($G$${startR}-$K$${startR})>1),AND(ISNUMBER($H$${startR}),ABS($H$${startR}-$K$${startR})>1),AND(ISNUMBER($I$${startR}),ABS($I$${startR}-$K$${startR})>1),AND(ISNUMBER($J$${startR}),ABS($J$${startR}-$K$${startR})>1)))`
+                            ],
+                            style: {
+                                fill: {
+                                    type: 'pattern',
+                                    pattern: 'solid',
+                                    fgColor: { argb: 'FFFFF2CC' },
+                                    bgColor: { argb: 'FFFFF2CC' }
+                                },
+                                font: {
+                                    color: { argb: 'FFC00000' },
+                                    bold: true
+                                }
+                            }
+                        }
+                    ]
+                });
                 
                 currentRow += 3;
             });
@@ -596,48 +623,7 @@ export async function buildExcelReportWorkbook(exportData, meta = {}) {
                 }
             }
         });
-
-        // =========================================================================
-        // 3.5. CONDITIONAL FORMATTING TOÀN BẢNG (HỖ TRỢ CHUẨN Ô GỘP 3 DÒNG/SV)
-        // =========================================================================
-        const firstDataRow = 9;
-        const lastDataRow = currentRow - 1;
-        if (lastDataRow >= firstDataRow) {
-            // Công thức xác định dòng gốc của cụm 3 dòng hiện tại: R0 = 9 + INT((ROW()-9)/3)*3
-            const baseOffset = `INT((ROW()-${firstDataRow})/3)*3`;
-            const refG = `OFFSET($G$${firstDataRow},${baseOffset},0)`;
-            const refH = `OFFSET($H$${firstDataRow},${baseOffset},0)`;
-            const refI = `OFFSET($I$${firstDataRow},${baseOffset},0)`;
-            const refJ = `OFFSET($J$${firstDataRow},${baseOffset},0)`;
-            const refK = `OFFSET($K$${firstDataRow},${baseOffset},0)`;
-
-            ws.addConditionalFormatting({
-                ref: `A${firstDataRow}:M${lastDataRow}`,
-                rules: [
-                    {
-                        type: 'expression',
-                        priority: 1,
-                        formulae: [
-                            `AND(COUNT(${refG}:${refJ})>=2, OR(AND(ISNUMBER(${refG}),ABS(${refG}-${refK})>1), AND(ISNUMBER(${refH}),ABS(${refH}-${refK})>1), AND(ISNUMBER(${refI}),ABS(${refI}-${refK})>1), AND(ISNUMBER(${refJ}),ABS(${refJ}-${refK})>1)))`
-                        ],
-                        style: {
-                            fill: {
-                                type: 'pattern',
-                                pattern: 'solid',
-                                fgColor: { argb: 'FFFFF2CC' },
-                                bgColor: { argb: 'FFFFF2CC' }
-                            },
-                            font: {
-                                name: 'Times New Roman',
-                                color: { argb: 'FFC00000' },
-                                bold: true
-                            }
-                        }
-                    }
-                ]
-            });
-        }
-
+        
         // =========================================================================
         // 4. FOOTER CHỮ KÝ
         // =========================================================================
