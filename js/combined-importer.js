@@ -565,6 +565,7 @@ export async function parseAndValidateCombinedAssignment(fileOrRows, teacherLook
         }
 
         const svRecord = {
+            excelRowNum: rowNum,
             maSV: mssv,
             hoTenSV,
             lop,
