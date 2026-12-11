@@ -4,6 +4,7 @@
 import { renderHoidongFromExcel } from './hoidong-manager.js';
 import { findNganhInfoByLop } from './excel-reader.js';
 import { validateStudentsAgainstSchoolMaster } from './student-master-validator.js';
+import { evaluateTeacherWorkloadFromSlots, renderTeacherWorkloadAlertUI } from './teacher-workload-guard.js';
 
 /**
  * Chuẩn hóa chuỗi khóa tra cứu Giảng viên:
@@ -844,6 +845,9 @@ export async function parseAndValidateCombinedAssignment(fileOrRows, teacherLook
         }
     });
 
+    // Kiểm tra định mức số ca (SV) chấm của từng Giảng viên theo Buổi và Ngày
+    const { violations: workloadViolations } = evaluateTeacherWorkloadFromSlots(renderedSlots);
+
     const parsedHoidongs = {
         __preserveExplicitNumbers: true,
         __skipAutoMergeInRenderer: true,
@@ -875,6 +879,7 @@ export async function parseAndValidateCombinedAssignment(fileOrRows, teacherLook
         hasMasterList,
         blockingErrors: [],
         consistencyWarnings,
+        workloadViolations,
         parsedHoidongs,
         studentList,
         teacherPoolList: Array.from(usedTeachersMap.values()),
@@ -1022,6 +1027,7 @@ export function initCombinedImportWorkflow() {
         if (ws) ws.innerHTML = '';
         const poolSV = document.getElementById('pool-sv');
         if (poolSV) poolSV.innerHTML = '';
+        renderTeacherWorkloadAlertUI([]);
     };
 
     const runCombinedPipeline = async () => {
@@ -1038,6 +1044,7 @@ export function initCombinedImportWorkflow() {
         }
 
         if (cachedTeacherMaster && !cachedCombinedRows) {
+            renderTeacherWorkloadAlertUI([]);
             showStatusAlert(
                 'info',
                 `✅ Đã nạp hợp lệ ${cachedTeacherMaster.rawList.length} Giảng viên. Vui lòng chọn tiếp File Phân công tổng hợp!`
@@ -1108,6 +1115,9 @@ export function initCombinedImportWorkflow() {
                 `✅ Đối soát hoàn tất: 100% Sinh viên khớp Danh sách toàn trường & Giảng viên khớp Mã GV (${result.studentList.length} SV — ${result.detectedNganhs.length || 1} ngành đã được xếp vào các Hội đồng hợp lệ)!`
             );
         }
+
+        // Hiển thị khung cảnh báo màu đỏ nếu có Giảng viên vượt định mức ca/buổi hoặc ca/ngày
+        renderTeacherWorkloadAlertUI(result.workloadViolations || [], statusBox);
     };
 
     inputGVFile?.addEventListener('change', async (e) => {
@@ -1121,6 +1131,7 @@ export function initCombinedImportWorkflow() {
             await runCombinedPipeline();
         } catch (err) {
             cachedTeacherMaster = null;
+            clearRenderedWorkspace();
             showStatusAlert('danger', `❌ ${err.message || err}`);
         }
     });
@@ -1133,6 +1144,7 @@ export function initCombinedImportWorkflow() {
             await runCombinedPipeline();
         } catch (err) {
             cachedCombinedRows = null;
+            clearRenderedWorkspace();
             showStatusAlert('danger', `❌ ${err.message || err}`);
         }
     });
@@ -1157,6 +1169,7 @@ export function initCombinedImportWorkflow() {
             }
             await runCombinedPipeline();
         } catch (err) {
+            clearRenderedWorkspace();
             showStatusAlert('danger', `❌ ${err.message || err}`);
         }
     });
