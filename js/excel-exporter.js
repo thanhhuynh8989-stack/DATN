@@ -566,7 +566,7 @@ export async function buildExcelReportWorkbook(exportData, meta = {}) {
                             type: 'expression',
                             priority: 1,
                             formulae: [
-                                `AND(COUNT($G$${startR}:$J$${startR})>=2,OR(AND(ISNUMBER($G$${startR}),ABS($G$${startR}-$K$${startR})>1),AND(ISNUMBER($H$${startR}),ABS($H$${startR}-$K$${startR})>1),AND(ISNUMBER($I$${startR}),ABS($I$${startR}-$K$${startR})>1),AND(ISNUMBER($J$${startR}),ABS($J$${startR}-$K$${startR})>1)))`
+                                `AND(COUNT($G$${startR}:$J$${startR})>=2,OR(IF(ISNUMBER($G$${startR}),ABS($G$${startR}-$K$${startR})>1,FALSE),IF(ISNUMBER($H$${startR}),ABS($H$${startR}-$K$${startR})>1,FALSE),IF(ISNUMBER($I$${startR}),ABS($I$${startR}-$K$${startR})>1,FALSE),IF(ISNUMBER($J$${startR}),ABS($J$${startR}-$K$${startR})>1,FALSE)))`
                             ],
                             style: {
                                 fill: {
