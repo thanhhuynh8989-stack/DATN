@@ -1,10 +1,9 @@
 // js/hoidong-auto-scheduler.js
-// Tác vụ độc lập: Tính toán trình tự bảo vệ tối ưu ít di chuyển nhất & xuất thẳng ra file Excel.
-// - Không can thiệp/ghi đè DOM của Workspace và không ảnh hưởng tới file Xuất Danh sách Hội đồng.
+// Tác vụ độc lập: Xuất file Excel Trình tự bảo vệ tối ưu ít di chuyển nhất.
+// - Nút nằm cùng nhóm với Xuất Danh sách HĐ, Xuất Danh sách Phản biện, Xuất Bảng điểm.
+// - Cho phép cấu hình Buổi chấm (Sáng / Chiều / Tối) riêng biệt cho từng Ngày bảo vệ.
 // - Khung giờ chuẩn: Sáng 07:00 (<=8 SV), Chiều 13:00 (<=8 SV), Tối 17:30 (<=6 SV), Ngày <= 22 SV.
-// - Thời lượng mỗi SV: tối thiểu 30 phút.
-// - Tuân thủ tuyệt đối Ngày và Buổi (hoặc Giờ cụ thể) đã có sẵn.
-// - Gộp Phòng và Cơ sở thành 1 cột Địa điểm duy nhất trong file báo cáo.
+// - Thời lượng tối thiểu 30 phút/SV; giữ nguyên Ngày và Buổi đã có sẵn của Hội đồng.
 
 const SESSION_CONFIG = {
     SANG:  { code: 'SANG',  label: 'Sáng',  startMins: 7 * 60,       endMins: 11 * 60 + 30, maxSV: 8, order: 1 },
@@ -75,6 +74,12 @@ function normalizeDateVN(rawDate) {
     const vn = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
     if (vn) return `${vn[1].padStart(2, '0')}/${vn[2].padStart(2, '0')}/${vn[3]}`;
     return s;
+}
+
+function vnDateToISO(dateVN) {
+    const p = normalizeDateVN(dateVN).split('/');
+    if (p.length !== 3) return '';
+    return `${p[2]}-${p[1].padStart(2, '0')}-${p[0].padStart(2, '0')}`;
 }
 
 function dateSortKey(dateVN) {
@@ -169,10 +174,13 @@ function readHoidongsSnapshotFromDOM() {
 }
 
 /**
- * Thuật toán lập lịch trình tự bảo vệ tối ưu giảm số lượt di chuyển (không sửa DOM)
+ * Thuật toán lập lịch trình tự bảo vệ tối ưu giảm số lượt di chuyển
+ * @param {Array<{ dateVN: string, sessions: Array<'SANG'|'CHIEU'|'TOI'> }>} dateSessionRules
+ * @param {Array<string>} candidatePlaces
+ * @param {boolean} recomputeTimeAndPlace
  */
 export function computeOptimalDefenseSequence({
-    candidateDates = [],
+    dateSessionRules = [],
     candidatePlaces = [],
     recomputeTimeAndPlace = false
 } = {}) {
@@ -181,13 +189,29 @@ export function computeOptimalDefenseSequence({
         return { ok: false, message: 'Chưa có Hội đồng nào trên khu vực làm việc để lập trình tự báo cáo!' };
     }
 
-    const dateSet = new Set(candidateDates.map(normalizeDateVN).filter(Boolean));
-    hoidongs.forEach(hd => {
-        if (hd.lockedDate) dateSet.add(hd.lockedDate);
+    // Bản đồ Ngày -> Set các buổi được phép mở chấm theo cấu hình người dùng
+    const allowedSessionsByDate = new Map();
+    dateSessionRules.forEach(rule => {
+        const d = normalizeDateVN(rule.dateVN);
+        if (!d) return;
+        const validSess = (rule.sessions || []).filter(s => SESSION_CONFIG[s]);
+        if (validSess.length === 0) return;
+        if (!allowedSessionsByDate.has(d)) allowedSessionsByDate.set(d, new Set());
+        validSess.forEach(s => allowedSessionsByDate.get(d).add(s));
     });
-    const allDates = Array.from(dateSet).sort((a, b) => dateSortKey(a).localeCompare(dateSortKey(b)));
+
+    // Bổ sung các Ngày đã có sẵn trên Hội đồng (nếu người dùng chưa thêm vào bảng cấu hình thì mặc định mở cả 3 buổi cho ngày đó)
+    hoidongs.forEach(hd => {
+        if (hd.lockedDate && !allowedSessionsByDate.has(hd.lockedDate)) {
+            allowedSessionsByDate.set(hd.lockedDate, new Set(['SANG', 'CHIEU', 'TOI']));
+        }
+    });
+
+    const allDates = Array.from(allowedSessionsByDate.keys()).sort(
+        (a, b) => dateSortKey(a).localeCompare(dateSortKey(b))
+    );
     if (allDates.length === 0) {
-        return { ok: false, message: 'Vui lòng nhập ít nhất 1 Ngày bảo vệ (VD: 19/12/2026)!' };
+        return { ok: false, message: 'Vui lòng chọn ít nhất 1 Ngày bảo vệ và tick chọn ít nhất 1 Buổi chấm!' };
     }
 
     const placeSet = new Set(candidatePlaces.map(s => s.trim()).filter(Boolean));
@@ -341,13 +365,18 @@ export function computeOptimalDefenseSequence({
 
     pendingHDs.forEach(hd => {
         const allowedDates = hd.lockedDate ? [hd.lockedDate] : allDates;
-        const allowedSessions = hd.lockedSession ? [hd.lockedSession] : ['SANG', 'CHIEU', 'TOI'];
         const allowedPlaces = (hd.mergedPlace && !recomputeTimeAndPlace)
             ? [hd.mergedPlace]
             : allPlaces;
 
         let bestPlan = null;
         for (const d of allowedDates) {
+            // Lấy danh sách buổi được phép của ngày d; nếu HĐ đã khóa cứng buổi riêng thì tôn trọng buổi đó
+            const configuredSessionsForDay = Array.from(allowedSessionsByDate.get(d) || ['SANG', 'CHIEU', 'TOI']);
+            const allowedSessions = hd.lockedSession
+                ? [hd.lockedSession]
+                : configuredSessionsForDay;
+
             for (const sCode of allowedSessions) {
                 for (const p of allowedPlaces) {
                     const cand = evaluateCandidate(hd, d, sCode, p);
@@ -362,7 +391,6 @@ export function computeOptimalDefenseSequence({
         else unscheduled.push(hd);
     });
 
-    // Sắp xếp kết quả theo Ngày -> Buổi -> Địa điểm -> Giờ bắt đầu
     scheduled.sort((a, b) => {
         const dDiff = dateSortKey(a.dateVN).localeCompare(dateSortKey(b.dateVN));
         if (dDiff !== 0) return dDiff;
@@ -373,7 +401,6 @@ export function computeOptimalDefenseSequence({
         return a.startMins - b.startMins;
     });
 
-    // Thống kê di chuyển & định mức của từng Giảng viên
     const teacherStatsMap = new Map();
     scheduled.forEach(item => {
         item.hd.teachers.forEach(t => {
@@ -493,9 +520,7 @@ export async function exportOptimalSequenceExcel(result) {
     const uniName = (admCfg.universityName || 'ĐẠI HỌC DUY TÂN').toUpperCase();
     const schoolName = (admCfg.schoolName || 'TRƯỜNG CÔNG NGHỆ VÀ KỸ THUẬT').toUpperCase();
 
-    // =========================================================================
     // SHEET 1: TRÌNH TỰ BẢO VỆ ĐỒ ÁN TỐT NGHIỆP
-    // =========================================================================
     const ws1 = workbook.addWorksheet('Trinh_Tu_Bao_Ve', { views: [{ showGridLines: true }] });
 
     ws1.mergeCells('A1:D1');
@@ -578,7 +603,6 @@ export async function exportOptimalSequenceExcel(result) {
             }
         });
 
-        // Gộp các cột thông tin chung của khối Hội đồng
         const mergeCols = [
             { col: 'A', val: groupIdx + 1, bold: true },
             { col: 'B', val: item.dateVN, bold: true },
@@ -603,7 +627,6 @@ export async function exportOptimalSequenceExcel(result) {
         rIdx += span;
     });
 
-    // Chú thích các HĐ chưa xếp được (nếu thiếu quỹ phòng/ngày)
     if (result.unscheduled.length > 0) {
         rIdx += 1;
         ws1.mergeCells(`A${rIdx}:K${rIdx}`);
@@ -613,22 +636,20 @@ export async function exportOptimalSequenceExcel(result) {
     }
 
     ws1.columns = [
-        { width: 6 },  // STT
-        { width: 14 }, // Ngày
-        { width: 9 },  // Buổi
-        { width: 15 }, // Khung giờ
-        { width: 26 }, // Địa điểm
-        { width: 15 }, // Hội đồng
-        { width: 28 }, // Thành viên HĐ
-        { width: 14 }, // Giờ từng SV
-        { width: 14 }, // MSSV
-        { width: 23 }, // Họ tên SV
-        { width: 38 }  // Lớp / Đề tài
+        { width: 6 },
+        { width: 14 },
+        { width: 9 },
+        { width: 15 },
+        { width: 26 },
+        { width: 15 },
+        { width: 28 },
+        { width: 14 },
+        { width: 14 },
+        { width: 23 },
+        { width: 38 }
     ];
 
-    // =========================================================================
     // SHEET 2: THỐNG KÊ CA CHẤM & DI CHUYỂN CỦA GIẢNG VIÊN
-    // =========================================================================
     const ws2 = workbook.addWorksheet('Thong_Ke_Di_Chuyen_GV', { views: [{ showGridLines: true }] });
     ws2.mergeCells('A1:J1');
     ws2.getCell('A1').value = 'BẢNG TỔNG HỢP SỐ CA CHẤM & LƯỢT DI CHUYỂN PHÒNG CỦA GIẢNG VIÊN';
@@ -698,41 +719,92 @@ export async function exportOptimalSequenceExcel(result) {
 }
 
 /**
- * Khởi tạo nút độc lập nằm cùng cấp với nút "Xuất Danh sách Hội đồng"
+ * Tìm đúng nhóm nút xuất file (Xuất DS Hội đồng, Xuất DS Phản biện, Xuất Bảng điểm...)
+ * để đặt nút Xuất Trình tự Bảo vệ nằm cùng cấp
+ */
+function findExportButtonGroupContainer() {
+    const allButtons = Array.from(document.querySelectorAll('button, a.btn'));
+    const exportKeywords = [
+        /xuất\s*(ds|danh\s*sách)\s*hội\s*đồng/i,
+        /xuất\s*(ds|danh\s*sách)\s*phản\s*biện/i,
+        /xuất\s*bảng\s*điểm/i
+    ];
+
+    const matchedBtn = allButtons.find(btn => {
+        // Bỏ qua các nút nằm bên trong từng thẻ box-hoidong
+        if (btn.closest('.box-hoidong')) return false;
+        const txt = (btn.textContent || '').trim();
+        return exportKeywords.some(rx => rx.test(txt));
+    });
+
+    return matchedBtn || null;
+}
+
+/**
+ * Tạo 1 dòng cấu hình Ngày + 3 checkbox Buổi (Sáng / Chiều / Tối) trong Modal
+ */
+function appendDateSessionRow(tbodyEl, dateVN = '', sessions = ['SANG', 'CHIEU', 'TOI']) {
+    if (!tbodyEl) return;
+    const isoVal = vnDateToISO(dateVN);
+    const sSet = new Set(sessions);
+
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+        <td>
+            <input type="date" class="form-control form-control-sm seq-row-date" value="${escapeHtml(isoVal)}">
+        </td>
+        <td class="text-center align-middle">
+            <input type="checkbox" class="form-check-input seq-chk-sang" ${sSet.has('SANG') ? 'checked' : ''}>
+        </td>
+        <td class="text-center align-middle">
+            <input type="checkbox" class="form-check-input seq-chk-chieu" ${sSet.has('CHIEU') ? 'checked' : ''}>
+        </td>
+        <td class="text-center align-middle">
+            <input type="checkbox" class="form-check-input seq-chk-toi" ${sSet.has('TOI') ? 'checked' : ''}>
+        </td>
+        <td class="text-center align-middle">
+            <button type="button" class="btn btn-sm btn-outline-danger py-0 px-2 btn-remove-seq-date" title="Xóa ngày này">✕</button>
+        </td>
+    `;
+    tr.querySelector('.btn-remove-seq-date')?.addEventListener('click', () => {
+        tr.remove();
+    });
+    tbodyEl.appendChild(tr);
+}
+
+/**
+ * Khởi tạo nút độc lập nằm cùng nhóm với Xuất Danh sách HĐ, Xuất Danh sách Phản biện...
  */
 export function initHoidongAutoScheduler() {
     if (document.getElementById('btn-export-optimal-sequence')) return;
 
-    // Tìm nút "Xuất Danh sách Hội đồng" hiện có để đặt nút mới nằm cùng cấp ngay bên cạnh
-    const allButtons = Array.from(document.querySelectorAll('button, a.btn'));
-    const refBtn = allButtons.find(btn =>
-        /xuất\s*danh\s*sách\s*hội\s*đồng/i.test((btn.textContent || '').trim())
-    );
-
+    const refBtn = findExportButtonGroupContainer();
     const actionBtn = document.createElement('button');
     actionBtn.type = 'button';
     actionBtn.id = 'btn-export-optimal-sequence';
-    actionBtn.className = refBtn
-        ? refBtn.className.replace(/btn-(primary|secondary|success|info|warning|danger|dark)/g, 'btn-outline-primary')
-        : 'btn btn-outline-primary btn-sm fw-bold';
-    if (!actionBtn.className.includes('btn-')) {
-        actionBtn.className += ' btn btn-outline-primary btn-sm fw-bold';
+
+    if (refBtn) {
+        // Kế thừa class bố cục/kích thước từ nút cùng nhóm (VD: btn-sm, w-100, py-2...)
+        const baseClasses = refBtn.className
+            .replace(/\bbtn-(primary|secondary|success|info|warning|danger|dark|light|outline-\w+)\b/g, '')
+            .trim();
+        actionBtn.className = `${baseClasses} btn-outline-primary fw-bold`.replace(/\s+/g, ' ');
+    } else {
+        actionBtn.className = 'btn btn-outline-primary btn-sm fw-bold';
     }
-    actionBtn.innerHTML = '🪄 Xuất Trình tự Bảo vệ (Tối ưu di chuyển)';
-    actionBtn.title = 'Tác vụ độc lập: Lập trình tự bảo vệ tối ưu ít di chuyển nhất và xuất file Excel';
+
+    actionBtn.innerHTML = '🪄 Xuất Trình tự Bảo vệ (Tối ưu)';
+    actionBtn.title = 'Tác vụ độc lập: Cấu hình Ngày/Buổi chấm & xuất file Excel Trình tự bảo vệ tối ưu ít di chuyển nhất';
 
     if (refBtn && refBtn.parentElement) {
         refBtn.insertAdjacentElement('afterend', actionBtn);
     } else {
-        const ws = document.getElementById('workspace-hd');
-        if (!ws) return;
-        const fallbackWrap = document.createElement('div');
-        fallbackWrap.className = 'mb-2 d-flex justify-content-end';
-        fallbackWrap.appendChild(actionBtn);
-        ws.insertAdjacentElement('beforebegin', fallbackWrap);
+        // Dự phòng nếu chưa render xong nhóm nút xuất file
+        const fallbackTarget = document.querySelector('#export-buttons-group, .export-actions, .card-footer') || document.body;
+        fallbackTarget.appendChild(actionBtn);
     }
 
-    // Tạo Modal cấu hình & xuất file độc lập (không đụng chạm DOM workspace)
+    // Tạo Modal cấu hình Ngày - Buổi chấm từng ngày & Địa điểm
     if (!document.getElementById('modalOptimalSequence')) {
         const modalHtml = `
             <div class="modal fade" id="modalOptimalSequence" tabindex="-1" aria-hidden="true">
@@ -744,22 +816,43 @@ export function initHoidongAutoScheduler() {
                         </div>
                         <div class="modal-body small">
                             <div class="alert alert-info py-2 px-3 mb-2">
-                                <strong>Nguyên tắc lập trình tự:</strong> Sáng <code>07:00</code> (≤8 SV) • Chiều <code>13:00</code> (≤8 SV) • Tối <code>17:30</code> (≤6 SV) • Tối thiểu <code>30 phút/SV</code>.
-                                Giữ nguyên <strong>Ngày & Buổi</strong> đã có; gộp Phòng & Cơ sở thành 1 địa điểm; không làm thay đổi dữ liệu trên màn hình.
+                                <strong>Quy tắc khung giờ & định mức:</strong> Sáng <code>07:00</code> (≤8 SV) • Chiều <code>13:00</code> (≤8 SV) • Tối <code>17:30</code> (≤6 SV) • Tối thiểu <code>30 phút/SV</code>.
+                                Các Hội đồng đã có sẵn <strong>Ngày</strong> và/hoặc <strong>Buổi</strong> sẽ được giữ nguyên.
                             </div>
-                            <div class="row g-2">
-                                <div class="col-md-6">
-                                    <label class="form-label fw-bold mb-1">1. Danh sách Ngày bảo vệ (cách nhau dấu phẩy / xuống dòng):</label>
-                                    <textarea id="seq-input-dates" class="form-control form-control-sm" rows="2" placeholder="VD: 19/12/2026, 20/12/2026"></textarea>
-                                    <div class="form-text" style="font-size: 11px;">* Tự lấy thêm các Ngày đã nhập sẵn trên các Hội đồng.</div>
+
+                            <div class="row g-3">
+                                <div class="col-md-7">
+                                    <div class="d-flex justify-content-between align-items-center mb-1">
+                                        <label class="form-label fw-bold mb-0">1. Cấu hình Ngày & Buổi chấm từng ngày:</label>
+                                        <button type="button" id="btn-add-seq-date-row" class="btn btn-sm btn-outline-primary py-0 px-2" style="font-size: 12px;">
+                                            + Thêm ngày
+                                        </button>
+                                    </div>
+                                    <div class="table-responsive border rounded">
+                                        <table class="table table-sm table-bordered mb-0 align-middle">
+                                            <thead class="table-light text-center">
+                                                <tr>
+                                                    <th style="width: 38%;">Ngày bảo vệ</th>
+                                                    <th>Sáng<br><span class="text-muted fw-normal" style="font-size:10px;">(07:00)</span></th>
+                                                    <th>Chiều<br><span class="text-muted fw-normal" style="font-size:10px;">(13:00)</span></th>
+                                                    <th>Tối<br><span class="text-muted fw-normal" style="font-size:10px;">(17:30)</span></th>
+                                                    <th style="width: 40px;">Xóa</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody id="seq-date-session-tbody"></tbody>
+                                        </table>
+                                    </div>
+                                    <div class="form-text" style="font-size: 11px;">* Ví dụ: Ngày 19/12 chỉ tick <strong>Chiều</strong>, ngày 20/12 tick cả <strong>Sáng, Chiều, Tối</strong>.</div>
                                 </div>
-                                <div class="col-md-6">
+
+                                <div class="col-md-5">
                                     <label class="form-label fw-bold mb-1">2. Danh sách Địa điểm / Phòng thi (gộp Phòng & Cơ sở):</label>
-                                    <textarea id="seq-input-places" class="form-control form-control-sm" rows="2" placeholder="VD: Phòng 301 - Cơ sở 254 NVL, Phòng 302 - Cơ sở 254 NVL"></textarea>
-                                    <div class="form-text" style="font-size: 11px;">* Tự lấy thêm các Phòng/Cơ sở đã có sẵn trên Hội đồng.</div>
+                                    <textarea id="seq-input-places" class="form-control form-control-sm" rows="5" placeholder="Mỗi địa điểm 1 dòng hoặc cách nhau dấu phẩy.&#10;VD:&#10;Phòng 301 - Cơ sở 254 NVL&#10;Phòng 302 - Cơ sở 254 NVL"></textarea>
+                                    <div class="form-text" style="font-size: 11px;">* Tự lấy thêm các Địa điểm đã có sẵn trên Hội đồng.</div>
                                 </div>
                             </div>
-                            <div class="form-check mt-2">
+
+                            <div class="form-check mt-2 pt-2 border-top">
                                 <input class="form-check-input" type="checkbox" id="seq-opt-recompute">
                                 <label class="form-check-label" for="seq-opt-recompute">
                                     Tính lại Giờ & Địa điểm tối ưu cho cả các HĐ đã điền sẵn (vẫn khóa cứng <strong>Ngày</strong> và <strong>Buổi</strong>)
@@ -781,22 +874,45 @@ export function initHoidongAutoScheduler() {
     }
 
     const modalEl = document.getElementById('modalOptimalSequence');
-    const inputDates = document.getElementById('seq-input-dates');
+    const tbodyDates = document.getElementById('seq-date-session-tbody');
+    const btnAddDateRow = document.getElementById('btn-add-seq-date-row');
     const inputPlaces = document.getElementById('seq-input-places');
     const chkRecompute = document.getElementById('seq-opt-recompute');
     const statusBox = document.getElementById('seq-preview-status');
     const btnRunExport = document.getElementById('btn-run-export-sequence');
 
+    btnAddDateRow?.addEventListener('click', () => {
+        appendDateSessionRow(tbodyDates, '', ['SANG', 'CHIEU', 'TOI']);
+    });
+
     actionBtn.addEventListener('click', () => {
         const snapshot = readHoidongsSnapshotFromDOM();
-        const foundDates = [...new Set(snapshot.map(h => h.lockedDate).filter(Boolean))];
+        const foundDates = [...new Set(snapshot.map(h => h.lockedDate).filter(Boolean))].sort(
+            (a, b) => dateSortKey(a).localeCompare(dateSortKey(b))
+        );
         const foundPlaces = [...new Set(snapshot.map(h => h.mergedPlace).filter(Boolean))];
 
-        if (!inputDates.value.trim() && foundDates.length > 0) {
-            inputDates.value = foundDates.join(', ');
+        // Nếu bảng ngày đang trống, tự động nạp sẵn các ngày đã có trên Hội đồng (hoặc 1 dòng trống để chọn)
+        if (tbodyDates && tbodyDates.children.length === 0) {
+            if (foundDates.length > 0) {
+                foundDates.forEach(dVN => {
+                    // Nếu các HĐ trong ngày đó chỉ thuộc 1 số buổi nhất định thì gợi ý đúng các buổi đó
+                    const sessionsInDay = [...new Set(
+                        snapshot.filter(h => h.lockedDate === dVN && h.lockedSession).map(h => h.lockedSession)
+                    )];
+                    appendDateSessionRow(
+                        tbodyDates,
+                        dVN,
+                        sessionsInDay.length > 0 ? sessionsInDay : ['SANG', 'CHIEU', 'TOI']
+                    );
+                });
+            } else {
+                appendDateSessionRow(tbodyDates, '', ['SANG', 'CHIEU', 'TOI']);
+            }
         }
+
         if (!inputPlaces.value.trim() && foundPlaces.length > 0) {
-            inputPlaces.value = foundPlaces.join(', ');
+            inputPlaces.value = foundPlaces.join('\n');
         }
         statusBox.classList.add('d-none');
 
@@ -806,11 +922,29 @@ export function initHoidongAutoScheduler() {
     });
 
     btnRunExport?.addEventListener('click', async () => {
-        const candidateDates = inputDates.value.split(/[\n,;]+/).map(s => s.trim()).filter(Boolean);
-        const candidatePlaces = inputPlaces.value.split(/[\n,;]+/).map(s => s.trim()).filter(Boolean);
+        // Đọc danh sách Ngày & Buổi từng ngày từ bảng cấu hình
+        const dateSessionRules = [];
+        const rows = Array.from(tbodyDates?.querySelectorAll('tr') || []);
+        rows.forEach(tr => {
+            const rawIso = tr.querySelector('.seq-row-date')?.value || '';
+            const dateVN = normalizeDateVN(rawIso);
+            if (!dateVN) return;
+            const sessions = [];
+            if (tr.querySelector('.seq-chk-sang')?.checked) sessions.push('SANG');
+            if (tr.querySelector('.seq-chk-chieu')?.checked) sessions.push('CHIEU');
+            if (tr.querySelector('.seq-chk-toi')?.checked) sessions.push('TOI');
+            if (sessions.length > 0) {
+                dateSessionRules.push({ dateVN, sessions });
+            }
+        });
+
+        const candidatePlaces = inputPlaces.value
+            .split(/[\n,;]+/)
+            .map(s => s.trim())
+            .filter(Boolean);
 
         const res = computeOptimalDefenseSequence({
-            candidateDates,
+            dateSessionRules,
             candidatePlaces,
             recomputeTimeAndPlace: Boolean(chkRecompute?.checked)
         });
@@ -823,7 +957,7 @@ export function initHoidongAutoScheduler() {
         }
 
         const warnText = res.unscheduled.length > 0
-            ? `<div class="text-danger fw-semibold mt-1">⚠️ Còn ${res.unscheduled.length} HĐ chưa đủ quỹ phòng/ngày hoặc vượt định mức GV: ${escapeHtml(res.unscheduled.map(h => h.soHD).join(', '))}</div>`
+            ? `<div class="text-danger fw-semibold mt-1">⚠️ Còn ${res.unscheduled.length} HĐ chưa đủ quỹ phòng/buổi hoặc vượt định mức GV: ${escapeHtml(res.unscheduled.map(h => h.soHD).join(', '))}</div>`
             : '';
 
         statusBox.className = `alert alert-${res.unscheduled.length > 0 ? 'warning' : 'success'} py-2 px-3 mt-2 mb-0 small`;
