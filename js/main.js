@@ -1,6 +1,7 @@
 // js/main.js (Phần 2/3)
 import { initGlobalSortables, createHoiDongBox, renderHoidongFromExcel } from './hoidong-manager.js';
 import { initCombinedImportWorkflow } from './combined-importer.js';
+import { initHoidongAutoScheduler } from './hoidong-auto-scheduler.js';
 import { exportExcelReport, exportDSHoiDongExcel, exportPhanBienExcel, buildExcelReportWorkbook } from './excel-exporter.js';
 import {
     readExcelFile, parseSinhVienRows, parseGiangVienRows, parseHoiDongRows,
@@ -1993,6 +1994,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     initGlobalSortables();
     // Kích hoạt bảng tùy chọn & luồng nạp 2 file (Danh sách GV + Phân công tổng hợp)
     initCombinedImportWorkflow();
+    initHoidongAutoScheduler();
     bindEvents();
 
     // Tích hợp module xuất DS SV theo GVHD & Phiếu GVHD (độc lập, không ảnh hưởng code cũ)
