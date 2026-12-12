@@ -1,10 +1,10 @@
 // js/hoidong-auto-scheduler.js
-// Tác vụ độc lập: Xuất file Excel Trình tự bảo vệ tối ưu ít di chuyển nhất.
-// - Nút nằm bên trong menu "Xuất Hồ sơ & Thống kê" (cùng cấp với Xuất Danh sách HĐ, Xuất Danh sách Phản biện...).
+// Tác vụ độc lập: Xuất file Excel Trình tự bảo vệ tối ưu ít di chuyển nhất & giảm ca lẻ/thời gian chờ.
+// - Tự động gắn vào menu xổ xuống "Xuất Hồ sơ & Thống kê" ngay dưới mục "Xuất DS Hội đồng".
 // - Cho phép cấu hình Buổi chấm (Sáng / Chiều / Tối) riêng biệt cho từng Ngày bảo vệ.
 // - Khung giờ chuẩn: Sáng 07:00 (<=8 SV), Chiều 13:00 (<=8 SV), Tối 17:30 (<=6 SV), Ngày <= 22 SV.
 // - Thời lượng tối thiểu 30 phút/SV; giữ nguyên Ngày và Buổi đã có sẵn của Hội đồng.
-// - Gộp Phòng và Cơ sở thành 1 cột Địa điểm duy nhất trong file báo cáo.
+// - Thuật toán 2 pha (Greedy + 2-Opt Local Search Swap) tối ưu di chuyển, gom buổi và triệt tiêu phút chờ.
 
 const SESSION_CONFIG = {
     SANG:  { code: 'SANG',  label: 'Sáng',  startMins: 7 * 60,       endMins: 11 * 60 + 30, maxSV: 8, order: 1 },
@@ -175,10 +175,147 @@ function readHoidongsSnapshotFromDOM() {
 }
 
 /**
- * Thuật toán lập lịch trình tự bảo vệ tối ưu giảm số lượt di chuyển
- * @param {Array<{ dateVN: string, sessions: Array<'SANG'|'CHIEU'|'TOI'> }>} dateSessionRules
- * @param {Array<string>} candidatePlaces
- * @param {boolean} recomputeTimeAndPlace
+ * Hàm mục tiêu đa tiêu chí (càng thấp càng tối ưu):
+ * - Trọng số 1 (1000đ): Mỗi lượt GV phải đổi phòng trong cùng ngày
+ * - Trọng số 2 (100đ):  Mỗi buổi (Sáng/Chiều/Tối) mà 1 GV phải tham gia (giảm tình trạng đi chấm lẻ 1 ca/buổi)
+ * - Trọng số 3 (1đ):    Mỗi phút GV phải ngồi chờ trống giữa 2 ca trong cùng 1 buổi
+ */
+function calculateGlobalScheduleCost(scheduleList) {
+    let roomSwitches = 0;
+    let activeTeacherSessions = 0;
+    let totalIdleMins = 0;
+
+    const byTeacherDay = new Map();
+    scheduleList.forEach(item => {
+        item.hd.teachers.forEach(t => {
+            const key = `${t.key}__${item.dateVN}`;
+            if (!byTeacherDay.has(key)) byTeacherDay.set(key, []);
+            byTeacherDay.get(key).push(item);
+        });
+    });
+
+    byTeacherDay.forEach(items => {
+        items.sort((a, b) => a.startMins - b.startMins);
+
+        for (let i = 1; i < items.length; i++) {
+            if (items[i].place !== items[i - 1].place) {
+                roomSwitches++;
+            }
+        }
+
+        const bySession = new Map();
+        items.forEach(it => {
+            if (!bySession.has(it.sessionCode)) bySession.set(it.sessionCode, []);
+            bySession.get(it.sessionCode).push(it);
+        });
+
+        activeTeacherSessions += bySession.size;
+
+        bySession.forEach(sessItems => {
+            sessItems.sort((a, b) => a.startMins - b.startMins);
+            for (let i = 1; i < sessItems.length; i++) {
+                const gap = sessItems[i].startMins - sessItems[i - 1].endMins;
+                if (gap > 0) totalIdleMins += gap;
+            }
+        });
+    });
+
+    return roomSwitches * 1000 + activeTeacherSessions * 100 + totalIdleMins * 1;
+}
+
+/**
+ * Kiểm tra tính hợp lệ toàn cục của lịch (định mức GV, không trùng giờ cá nhân, không trùng giờ phòng)
+ */
+function isValidFullSchedule(scheduleList) {
+    const teacherDaySV = new Map();
+    const teacherSessionSV = new Map();
+    const teacherSlots = new Map();
+    const roomSlots = new Map();
+
+    const isOverlap = (s1, e1, s2, e2) => Math.max(s1, s2) < Math.min(e1, e2);
+
+    for (const item of scheduleList) {
+        const sCfg = SESSION_CONFIG[item.sessionCode];
+        if (!sCfg) return false;
+
+        if (!item.isPreFixed && (item.startMins < sCfg.startMins || item.endMins > sCfg.endMins)) {
+            return false;
+        }
+
+        const rKey = `${item.dateVN}__${item.place}`;
+        const existingRoom = roomSlots.get(rKey) || [];
+        if (existingRoom.some(s => isOverlap(item.startMins, item.endMins, s.startMins, s.endMins))) {
+            return false;
+        }
+        existingRoom.push({ startMins: item.startMins, endMins: item.endMins });
+        roomSlots.set(rKey, existingRoom);
+
+        for (const t of item.hd.teachers) {
+            const tdKey = `${t.key}__${item.dateVN}`;
+            const tsKey = `${t.key}__${item.dateVN}__${item.sessionCode}`;
+
+            const newDaySV = (teacherDaySV.get(tdKey) || 0) + item.hd.svCount;
+            const newSessSV = (teacherSessionSV.get(tsKey) || 0) + item.hd.svCount;
+            if (newDaySV > MAX_SV_PER_DAY || newSessSV > sCfg.maxSV) return false;
+
+            teacherDaySV.set(tdKey, newDaySV);
+            teacherSessionSV.set(tsKey, newSessSV);
+
+            const existingT = teacherSlots.get(tdKey) || [];
+            if (existingT.some(s => isOverlap(item.startMins, item.endMins, s.startMins, s.endMins))) {
+                return false;
+            }
+            existingT.push({ startMins: item.startMins, endMins: item.endMins });
+            teacherSlots.set(tdKey, existingT);
+        }
+    }
+    return true;
+}
+
+/**
+ * Xếp lại giờ nối tiếp chuẩn 30p/SV trong từng cụm (Ngày + Buổi + Phòng) sau khi hoán đổi
+ */
+function reflowTimesInBuckets(scheduleList, recomputeTimeAndPlace) {
+    const cloned = scheduleList.map(item => ({ ...item }));
+    const buckets = new Map();
+
+    cloned.forEach(item => {
+        const key = `${item.dateVN}__${item.sessionCode}__${item.place}`;
+        if (!buckets.has(key)) buckets.set(key, []);
+        buckets.get(key).push(item);
+    });
+
+    buckets.forEach((items, key) => {
+        const sCode = key.split('__')[1];
+        const sCfg = SESSION_CONFIG[sCode];
+        if (!sCfg) return;
+
+        const fixed = items.filter(it => it.isPreFixed || (it.hd.parsedTime && !recomputeTimeAndPlace));
+        const flex = items.filter(it => !fixed.includes(it));
+
+        fixed.sort((a, b) => a.startMins - b.startMins);
+        const occupied = fixed.map(f => ({ startMins: f.startMins, endMins: f.endMins }));
+
+        flex.forEach(it => {
+            let cursor = sCfg.startMins;
+            occupied.sort((a, b) => a.startMins - b.startMins);
+            for (const occ of occupied) {
+                if (cursor + it.hd.durationMins <= occ.startMins) break;
+                cursor = Math.max(cursor, occ.endMins);
+            }
+            it.startMins = cursor;
+            it.endMins = cursor + it.hd.durationMins;
+            occupied.push({ startMins: it.startMins, endMins: it.endMins });
+        });
+    });
+
+    return cloned;
+}
+
+/**
+ * Thuật toán lập lịch 2 pha:
+ * - Pha 1: Xếp khởi tạo thông minh (ưu tiên giữ phòng & gom buổi)
+ * - Pha 2: Local Search Swap (tự động thử hoán đổi cặp HĐ & đảo thứ tự trong buổi để giảm buổi lẻ & phút chờ)
  */
 export function computeOptimalDefenseSequence({
     dateSessionRules = [],
@@ -190,7 +327,6 @@ export function computeOptimalDefenseSequence({
         return { ok: false, message: 'Chưa có Hội đồng nào trên khu vực làm việc để lập trình tự báo cáo!' };
     }
 
-    // Bản đồ Ngày -> Set các buổi được phép mở chấm theo cấu hình người dùng
     const allowedSessionsByDate = new Map();
     dateSessionRules.forEach(rule => {
         const d = normalizeDateVN(rule.dateVN);
@@ -201,7 +337,6 @@ export function computeOptimalDefenseSequence({
         validSess.forEach(s => allowedSessionsByDate.get(d).add(s));
     });
 
-    // Bổ sung các Ngày đã có sẵn trên Hội đồng (nếu người dùng chưa thêm vào bảng cấu hình thì mặc định mở cả 3 buổi cho ngày đó)
     hoidongs.forEach(hd => {
         if (hd.lockedDate && !allowedSessionsByDate.has(hd.lockedDate)) {
             allowedSessionsByDate.set(hd.lockedDate, new Set(['SANG', 'CHIEU', 'TOI']));
@@ -272,15 +407,15 @@ export function computeOptimalDefenseSequence({
         return b.svCount - a.svCount;
     });
 
-    const scheduled = [...fixedAssignments];
+    let scheduled = [...fixedAssignments];
     const unscheduled = [];
     const isOverlap = (s1, e1, s2, e2) => Math.max(s1, s2) < Math.min(e1, e2);
 
+    // PHA 1: Xếp khởi tạo có xét thưởng gom buổi & nối tiếp liền mạch
     const evaluateCandidate = (hd, dateVN, sessionCode, place) => {
         const sCfg = SESSION_CONFIG[sessionCode];
         if (!sCfg) return null;
 
-        // 1. Kiểm tra định mức số SV của từng Giảng viên trong Buổi và trong Ngày
         for (const t of hd.teachers) {
             let svInSession = 0;
             let svInDay = 0;
@@ -294,7 +429,6 @@ export function computeOptimalDefenseSequence({
             if (svInDay + hd.svCount > MAX_SV_PER_DAY) return null;
         }
 
-        // 2. Tính khung giờ nối tiếp (mỗi SV ít nhất 30 phút) trong phòng của buổi này
         const roomBookings = scheduled
             .filter(item => item.dateVN === dateVN && item.sessionCode === sessionCode && item.place === place)
             .sort((a, b) => a.startMins - b.startMins);
@@ -321,7 +455,6 @@ export function computeOptimalDefenseSequence({
             chosenEnd = cursor + hd.durationMins;
         }
 
-        // 3. Kiểm tra trùng giờ của thành viên HĐ tại các phòng khác cùng ngày
         for (const t of hd.teachers) {
             const busy = scheduled.some(item =>
                 item.dateVN === dateVN &&
@@ -331,26 +464,29 @@ export function computeOptimalDefenseSequence({
             if (busy) return null;
         }
 
-        // 4. Chấm điểm phạt di chuyển (càng thấp càng ít di chuyển)
         let penalty = 0;
         hd.teachers.forEach(t => {
             const sameDayItems = scheduled.filter(item =>
                 item.dateVN === dateVN && item.hd.teachers.some(x => x.key === t.key)
             );
-            if (sameDayItems.length > 0) {
-                if (sameDayItems.some(item => item.place === place)) {
-                    penalty -= 120; // Ngồi yên tại 1 phòng -> 0 lượt di chuyển
-                } else {
-                    penalty -= 35;  // Cùng ngày, phòng liền kề
+            const sameSessionItems = sameDayItems.filter(item => item.sessionCode === sessionCode);
+
+            if (sameSessionItems.length > 0) {
+                penalty -= 150;
+                if (sameSessionItems.some(item => item.place === place)) penalty -= 100;
+                if (sameSessionItems.some(item => item.endMins === chosenStart || item.startMins === chosenEnd)) {
+                    penalty -= 40;
                 }
+            } else if (sameDayItems.length > 0) {
+                penalty += sameDayItems.some(item => item.place === place) ? 20 : 80;
             } else {
-                penalty += 25;      // Phát sinh thêm ngày đi chấm
+                penalty += 50;
             }
         });
 
         penalty += allDates.indexOf(dateVN) * 4;
         penalty += sCfg.order * 2;
-        if (roomBookings.length === 0) penalty += 8;
+        if (roomBookings.length === 0) penalty += 10;
 
         return {
             hd,
@@ -359,28 +495,24 @@ export function computeOptimalDefenseSequence({
             startMins: chosenStart,
             endMins: chosenEnd,
             place,
-            penalty,
-            isPreFixed: false
+            isPreFixed: false,
+            _score: penalty
         };
     };
 
     pendingHDs.forEach(hd => {
         const allowedDates = hd.lockedDate ? [hd.lockedDate] : allDates;
-        const allowedPlaces = (hd.mergedPlace && !recomputeTimeAndPlace)
-            ? [hd.mergedPlace]
-            : allPlaces;
+        const allowedPlaces = (hd.mergedPlace && !recomputeTimeAndPlace) ? [hd.mergedPlace] : allPlaces;
 
         let bestPlan = null;
         for (const d of allowedDates) {
             const configuredSessionsForDay = Array.from(allowedSessionsByDate.get(d) || ['SANG', 'CHIEU', 'TOI']);
-            const allowedSessions = hd.lockedSession
-                ? [hd.lockedSession]
-                : configuredSessionsForDay;
+            const allowedSessions = hd.lockedSession ? [hd.lockedSession] : configuredSessionsForDay;
 
             for (const sCode of allowedSessions) {
                 for (const p of allowedPlaces) {
                     const cand = evaluateCandidate(hd, d, sCode, p);
-                    if (cand && (!bestPlan || cand.penalty < bestPlan.penalty)) {
+                    if (cand && (!bestPlan || cand._score < bestPlan._score)) {
                         bestPlan = cand;
                     }
                 }
@@ -391,6 +523,64 @@ export function computeOptimalDefenseSequence({
         else unscheduled.push(hd);
     });
 
+    // PHA 2: Tối ưu hóa hoán đổi cục bộ (2-Opt Local Search Swap)
+    let improved = true;
+    let guardIter = 0;
+    while (improved && guardIter < 60) {
+        improved = false;
+        guardIter++;
+        const currentCost = calculateGlobalScheduleCost(scheduled);
+
+        for (let i = 0; i < scheduled.length; i++) {
+            for (let j = i + 1; j < scheduled.length; j++) {
+                const itemA = scheduled[i];
+                const itemB = scheduled[j];
+
+                if (itemA.isPreFixed || itemB.isPreFixed) continue;
+
+                if (itemA.hd.lockedDate && itemA.hd.lockedDate !== itemB.dateVN) continue;
+                if (itemB.hd.lockedDate && itemB.hd.lockedDate !== itemA.dateVN) continue;
+
+                if (itemA.hd.lockedSession && itemA.hd.lockedSession !== itemB.sessionCode) continue;
+                if (itemB.hd.lockedSession && itemB.hd.lockedSession !== itemA.sessionCode) continue;
+
+                const allowedSessB = allowedSessionsByDate.get(itemB.dateVN);
+                const allowedSessA = allowedSessionsByDate.get(itemA.dateVN);
+                if (!itemA.hd.lockedSession && allowedSessB && !allowedSessB.has(itemB.sessionCode)) continue;
+                if (!itemB.hd.lockedSession && allowedSessA && !allowedSessA.has(itemA.sessionCode)) continue;
+
+                if (itemA.hd.mergedPlace && !recomputeTimeAndPlace && itemA.hd.mergedPlace !== itemB.place) continue;
+                if (itemB.hd.mergedPlace && !recomputeTimeAndPlace && itemB.hd.mergedPlace !== itemA.place) continue;
+
+                const candidateList = scheduled.map((it, idx) => {
+                    if (idx === i) {
+                        return { ...it, dateVN: itemB.dateVN, sessionCode: itemB.sessionCode, place: itemB.place };
+                    }
+                    if (idx === j) {
+                        return { ...it, dateVN: itemA.dateVN, sessionCode: itemA.sessionCode, place: itemA.place };
+                    }
+                    return { ...it };
+                });
+
+                const temp = candidateList[i];
+                candidateList[i] = candidateList[j];
+                candidateList[j] = temp;
+
+                const reflowed = reflowTimesInBuckets(candidateList, recomputeTimeAndPlace);
+                if (!isValidFullSchedule(reflowed)) continue;
+
+                const newCost = calculateGlobalScheduleCost(reflowed);
+                if (newCost < currentCost) {
+                    scheduled = reflowed;
+                    improved = true;
+                    break;
+                }
+            }
+            if (improved) break;
+        }
+    }
+
+    // Sắp xếp kết quả cuối cùng theo Ngày -> Buổi -> Địa điểm -> Giờ bắt đầu
     scheduled.sort((a, b) => {
         const dDiff = dateSortKey(a.dateVN).localeCompare(dateSortKey(b.dateVN));
         if (dDiff !== 0) return dDiff;
@@ -401,6 +591,7 @@ export function computeOptimalDefenseSequence({
         return a.startMins - b.startMins;
     });
 
+    // Thống kê di chuyển & định mức của từng Giảng viên
     const teacherStatsMap = new Map();
     scheduled.forEach(item => {
         item.hd.teachers.forEach(t => {
@@ -719,40 +910,6 @@ export async function exportOptimalSequenceExcel(result) {
 }
 
 /**
- * Tìm đúng mục "Xuất Danh sách Hội đồng" bên trong menu xổ xuống "Xuất Hồ sơ & Thống kê"
- */
-function findExportMenuAnchor() {
-    // 1. Ưu tiên tìm các item nằm trong .dropdown-menu (menu của nút "Xuất Hồ sơ & Thống kê")
-    const menuItems = Array.from(document.querySelectorAll('.dropdown-menu .dropdown-item, .dropdown-menu button, .dropdown-menu a'));
-    const targetKeywords = [
-        /xuất\s*(ds|danh\s*sách)\s*hội\s*đồng/i,
-        /xuất\s*(ds|danh\s*sách)\s*phản\s*biện/i,
-        /xuất\s*bảng\s*điểm/i
-    ];
-
-    const matchedInDropdown = menuItems.find(el => {
-        const txt = (el.textContent || '').trim();
-        return targetKeywords.some(rx => rx.test(txt));
-    });
-    if (matchedInDropdown) {
-        return { mode: 'DROPDOWN_ITEM', anchorEl: matchedInDropdown };
-    }
-
-    // 2. Nếu chưa tìm thấy item con, tìm chính nút toggle "Xuất Hồ sơ & Thống kê" để lấy .dropdown-menu của nó
-    const allBtns = Array.from(document.querySelectorAll('button, a.btn'));
-    const toggleBtn = allBtns.find(btn => /xuất\s*hồ\s*sơ/i.test((btn.textContent || '').trim()));
-    if (toggleBtn) {
-        const dropdownWrapper = toggleBtn.closest('.dropdown, .btn-group, .dropup') || toggleBtn.parentElement;
-        const menuEl = dropdownWrapper?.querySelector('.dropdown-menu');
-        if (menuEl) {
-            return { mode: 'DROPDOWN_MENU', anchorEl: menuEl };
-        }
-    }
-
-    return null;
-}
-
-/**
  * Tạo 1 dòng cấu hình Ngày + 3 checkbox Buổi (Sáng / Chiều / Tối) trong Modal
  */
 function appendDateSessionRow(tbodyEl, dateVN = '', sessions = ['SANG', 'CHIEU', 'TOI']) {
@@ -785,63 +942,74 @@ function appendDateSessionRow(tbodyEl, dateVN = '', sessions = ['SANG', 'CHIEU',
 }
 
 /**
- * Khởi tạo mục chọn độc lập nằm bên trong menu "Xuất Hồ sơ & Thống kê"
- * (cùng cấp với Xuất Danh sách HĐ, Xuất Danh sách Phản biện...)
+ * Tìm đúng vị trí bên trong menu "Xuất Hồ sơ & Thống kê" (ngay dưới "Xuất DS Hội đồng")
+ * và chèn mục "Xuất Trình tự Bảo vệ (Tối ưu)". Hỗ trợ cả trường hợp menu được nạp trễ (async).
  */
-export function initHoidongAutoScheduler() {
-    if (document.getElementById('btn-export-optimal-sequence')) return;
+function injectMenuItemIntoExportDropdown(onClickHandler) {
+    if (document.getElementById('btn-export-optimal-sequence')) return true;
 
-    const found = findExportMenuAnchor();
-    let actionBtn = null;
+    // 1. Tìm chính xác item "Xuất DS Hội đồng" hoặc "Xuất DS Phản biện" trong bất kỳ container menu nào
+    const candidates = Array.from(document.querySelectorAll('.dropdown-menu a, .dropdown-menu button, .dropdown-item, [role="menu"] a, [role="menu"] button'));
+    const refItem = candidates.find(el => {
+        const txt = (el.textContent || '').trim();
+        return /xuất\s*(ds|danh\s*sách)\s*hội\s*đồng/i.test(txt) || /xuất\s*(ds|danh\s*sách)\s*phản\s*biện/i.test(txt);
+    });
 
-    if (found && found.mode === 'DROPDOWN_ITEM') {
-        const refEl = found.anchorEl;
-        const parentLi = refEl.closest('li');
-
-        actionBtn = document.createElement(refEl.tagName === 'A' ? 'a' : 'button');
+    if (refItem) {
+        const actionBtn = document.createElement(refItem.tagName === 'A' ? 'a' : 'button');
         if (actionBtn.tagName === 'BUTTON') actionBtn.type = 'button';
         else actionBtn.href = '#';
 
         actionBtn.id = 'btn-export-optimal-sequence';
-        actionBtn.className = refEl.className || 'dropdown-item fw-semibold text-primary';
-        actionBtn.innerHTML = '🪄 Xuất Trình tự Bảo vệ (Tối ưu di chuyển)';
+        actionBtn.className = refItem.className || 'dropdown-item';
+        actionBtn.innerHTML = '🪄 Xuất Trình tự Bảo vệ (Tối ưu)';
         actionBtn.title = 'Tác vụ độc lập: Cấu hình Ngày/Buổi chấm & xuất file Excel Trình tự bảo vệ tối ưu ít di chuyển nhất';
+        actionBtn.addEventListener('click', onClickHandler);
 
+        const parentLi = refItem.closest('li');
         if (parentLi && parentLi.parentElement) {
             const newLi = document.createElement('li');
             newLi.appendChild(actionBtn);
             parentLi.insertAdjacentElement('afterend', newLi);
         } else {
-            refEl.insertAdjacentElement('afterend', actionBtn);
+            refItem.insertAdjacentElement('afterend', actionBtn);
         }
-    } else if (found && found.mode === 'DROPDOWN_MENU') {
-        const menuEl = found.anchorEl;
-        const isUl = menuEl.tagName === 'UL';
-
-        actionBtn = document.createElement('button');
-        actionBtn.type = 'button';
-        actionBtn.id = 'btn-export-optimal-sequence';
-        actionBtn.className = 'dropdown-item fw-semibold text-primary';
-        actionBtn.innerHTML = '🪄 Xuất Trình tự Bảo vệ (Tối ưu di chuyển)';
-
-        if (isUl) {
-            const li = document.createElement('li');
-            li.appendChild(actionBtn);
-            menuEl.appendChild(li);
-        } else {
-            menuEl.appendChild(actionBtn);
-        }
-    } else {
-        // Dự phòng nếu partials chưa nạp xong
-        const fallbackTarget = document.querySelector('.card-footer') || document.body;
-        actionBtn = document.createElement('button');
-        actionBtn.type = 'button';
-        actionBtn.id = 'btn-export-optimal-sequence';
-        actionBtn.className = 'btn btn-outline-primary btn-sm fw-bold';
-        actionBtn.innerHTML = '🪄 Xuất Trình tự Bảo vệ (Tối ưu)';
-        fallbackTarget.appendChild(actionBtn);
+        return true;
     }
 
+    // 2. Nếu chưa thấy item con, tìm nút cha "Xuất Hồ sơ & Thống kê" để lấy .dropdown-menu đi kèm
+    const toggleBtn = Array.from(document.querySelectorAll('button, a.btn')).find(btn =>
+        /xuất\s*hồ\s*sơ/i.test((btn.textContent || '').trim())
+    );
+    if (toggleBtn) {
+        const wrapper = toggleBtn.closest('.dropdown, .btn-group, .dropup') || toggleBtn.parentElement;
+        const menuEl = wrapper?.querySelector('.dropdown-menu');
+        if (menuEl) {
+            const actionBtn = document.createElement('button');
+            actionBtn.type = 'button';
+            actionBtn.id = 'btn-export-optimal-sequence';
+            actionBtn.className = 'dropdown-item fw-semibold text-primary';
+            actionBtn.innerHTML = '🪄 Xuất Trình tự Bảo vệ (Tối ưu)';
+            actionBtn.addEventListener('click', onClickHandler);
+
+            if (menuEl.tagName === 'UL') {
+                const li = document.createElement('li');
+                li.appendChild(actionBtn);
+                menuEl.appendChild(li);
+            } else {
+                menuEl.appendChild(actionBtn);
+            }
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/**
+ * Khởi tạo mục chọn độc lập nằm bên trong menu "Xuất Hồ sơ & Thống kê"
+ */
+export function initHoidongAutoScheduler() {
     // Tạo Modal cấu hình Ngày - Buổi chấm từng ngày & Địa điểm
     if (!document.getElementById('modalOptimalSequence')) {
         const modalHtml = `
@@ -919,11 +1087,7 @@ export function initHoidongAutoScheduler() {
     const statusBox = document.getElementById('seq-preview-status');
     const btnRunExport = document.getElementById('btn-run-export-sequence');
 
-    btnAddDateRow?.addEventListener('click', () => {
-        appendDateSessionRow(tbodyDates, '', ['SANG', 'CHIEU', 'TOI']);
-    });
-
-    actionBtn.addEventListener('click', (e) => {
+    const openModalHandler = (e) => {
         e.preventDefault();
         const snapshot = readHoidongsSnapshotFromDOM();
         const foundDates = [...new Set(snapshot.map(h => h.lockedDate).filter(Boolean))].sort(
@@ -956,6 +1120,20 @@ export function initHoidongAutoScheduler() {
         if (modalEl && window.bootstrap) {
             bootstrap.Modal.getOrCreateInstance(modalEl).show();
         }
+    };
+
+    // Thử gắn ngay lập tức; nếu menu "Xuất Hồ sơ & Thống kê" được nạp động về sau thì dùng MutationObserver tự gắn ngay khi nó xuất hiện
+    if (!injectMenuItemIntoExportDropdown(openModalHandler)) {
+        const observer = new MutationObserver(() => {
+            if (injectMenuItemIntoExportDropdown(openModalHandler)) {
+                observer.disconnect();
+            }
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+    }
+
+    btnAddDateRow?.addEventListener('click', () => {
+        appendDateSessionRow(tbodyDates, '', ['SANG', 'CHIEU', 'TOI']);
     });
 
     btnRunExport?.addEventListener('click', async () => {
