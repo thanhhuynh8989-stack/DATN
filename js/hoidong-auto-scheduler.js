@@ -1,10 +1,14 @@
 // js/hoidong-auto-scheduler.js
-// Tác vụ độc lập: Xuất file Excel Trình tự bảo vệ tối ưu ít di chuyển nhất & giảm ca lẻ/thời gian chờ.
+// Tác vụ độc lập: Xuất file Excel Trình tự bảo vệ tối ưu.
 // - Tự động gắn vào menu xổ xuống "Xuất Hồ sơ & Thống kê" ngay dưới mục "Xuất DS Hội đồng".
 // - Cho phép cấu hình Buổi chấm (Sáng / Chiều / Tối) riêng biệt cho từng Ngày bảo vệ.
-// - Khung giờ chuẩn: Sáng 07:00 (<=8 SV), Chiều 13:00 (<=8 SV), Tối 17:30 (<=6 SV), Ngày <= 22 SV.
+// - Trần định mức (không ép đủ chỉ tiêu): Sáng <= 8 SV (07:00), Chiều <= 8 SV (13:00), Tối <= 6 SV (17:30), Ngày <= 22 SV.
 // - Thời lượng tối thiểu 30 phút/SV; giữ nguyên Ngày và Buổi đã có sẵn của Hội đồng.
-// - Thuật toán 2 pha (Greedy + 2-Opt Local Search Swap) tối ưu di chuyển, gom buổi và triệt tiêu phút chờ.
+// - Tối ưu hóa 4 pha:
+//   + Pha 1: Gom cụm theo Buổi & Phòng để mỗi GV đi ít buổi nhất và ít đổi phòng nhất.
+//   + Pha 2: Relocate (nhấc HĐ sang buổi khác để xóa buổi lẻ của GV).
+//   + Pha 3: 2-Opt Swap (hoán đổi cặp HĐ giữa các buổi/phòng để giảm buổi & giảm chờ).
+//   + Pha 4: Hoán vị thứ tự giờ bên trong từng buổi (Intra-Session Sequencing) để GV ngồi chờ ít phút nhất.
 
 const SESSION_CONFIG = {
     SANG:  { code: 'SANG',  label: 'Sáng',  startMins: 7 * 60,       endMins: 11 * 60 + 30, maxSV: 8, order: 1 },
@@ -176,13 +180,15 @@ function readHoidongsSnapshotFromDOM() {
 
 /**
  * Hàm mục tiêu đa tiêu chí (càng thấp càng tối ưu):
- * - Trọng số 1 (1000đ): Mỗi lượt GV phải đổi phòng trong cùng ngày
- * - Trọng số 2 (100đ):  Mỗi buổi (Sáng/Chiều/Tối) mà 1 GV phải tham gia (giảm tình trạng đi chấm lẻ 1 ca/buổi)
- * - Trọng số 3 (1đ):    Mỗi phút GV phải ngồi chờ trống giữa 2 ca trong cùng 1 buổi
+ * 1. Ít lượt đổi phòng trong ngày nhất (10.000đ / lượt)
+ * 2. Mỗi GV đi ít buổi nhất có thể (2.000đ / buổi tham gia - không ép đủ chỉ tiêu buổi)
+ * 3. Mỗi GV đi ít ngày nhất có thể (500đ / ngày tham gia)
+ * 4. Tổng thời gian GV ngồi chờ trống giữa các ca trong cùng 1 buổi ít nhất (5đ / phút chờ)
  */
 function calculateGlobalScheduleCost(scheduleList) {
     let roomSwitches = 0;
     let activeTeacherSessions = 0;
+    let activeTeacherDays = 0;
     let totalIdleMins = 0;
 
     const byTeacherDay = new Map();
@@ -193,6 +199,8 @@ function calculateGlobalScheduleCost(scheduleList) {
             byTeacherDay.get(key).push(item);
         });
     });
+
+    activeTeacherDays = byTeacherDay.size;
 
     byTeacherDay.forEach(items => {
         items.sort((a, b) => a.startMins - b.startMins);
@@ -220,11 +228,18 @@ function calculateGlobalScheduleCost(scheduleList) {
         });
     });
 
-    return roomSwitches * 1000 + activeTeacherSessions * 100 + totalIdleMins * 1;
+    return (
+        roomSwitches * 10000 +
+        activeTeacherSessions * 2000 +
+        activeTeacherDays * 500 +
+        totalIdleMins * 5
+    );
 }
 
 /**
- * Kiểm tra tính hợp lệ toàn cục của lịch (định mức GV, không trùng giờ cá nhân, không trùng giờ phòng)
+ * Kiểm tra tính hợp lệ toàn cục của lịch:
+ * - Trần định mức GV (Sáng <=8, Chiều <=8, Tối <=6, Ngày <=22) - không ép phải đạt trần
+ * - Không trùng giờ cá nhân GV & không trùng giờ tại cùng phòng
  */
 function isValidFullSchedule(scheduleList) {
     const teacherDaySV = new Map();
@@ -273,7 +288,7 @@ function isValidFullSchedule(scheduleList) {
 }
 
 /**
- * Xếp lại giờ nối tiếp chuẩn 30p/SV trong từng cụm (Ngày + Buổi + Phòng) sau khi hoán đổi
+ * Xếp lại giờ nối tiếp chuẩn 30p/SV theo đúng thứ tự hiện hành của các HĐ trong từng cụm (Ngày + Buổi + Phòng)
  */
 function reflowTimesInBuckets(scheduleList, recomputeTimeAndPlace) {
     const cloned = scheduleList.map(item => ({ ...item }));
@@ -313,9 +328,92 @@ function reflowTimesInBuckets(scheduleList, recomputeTimeAndPlace) {
 }
 
 /**
- * Thuật toán lập lịch 2 pha:
- * - Pha 1: Xếp khởi tạo thông minh (ưu tiên giữ phòng & gom buổi)
- * - Pha 2: Local Search Swap (tự động thử hoán đổi cặp HĐ & đảo thứ tự trong buổi để giảm buổi lẻ & phút chờ)
+ * Sinh toàn bộ hoán vị của một mảng nhỏ (n <= 6) để tìm thứ tự giờ ít ngồi chờ nhất trong 1 buổi
+ */
+function generatePermutations(arr) {
+    if (arr.length <= 1) return [arr];
+    if (arr.length > 6) {
+        // Nếu quá 6 HĐ trong 1 buổi, dùng xoay vòng + đảo chiều để tránh bùng nổ tổ hợp
+        const variants = [arr, [...arr].reverse()];
+        for (let k = 1; k < arr.length; k++) {
+            variants.push([...arr.slice(k), ...arr.slice(0, k)]);
+        }
+        return variants;
+    }
+    const res = [];
+    const backtrack = (curr, rem) => {
+        if (rem.length === 0) {
+            res.push(curr);
+            return;
+        }
+        for (let i = 0; i < rem.length; i++) {
+            backtrack([...curr, rem[i]], [...rem.slice(0, i), ...rem.slice(i + 1)]);
+        }
+    };
+    backtrack([], arr);
+    return res;
+}
+
+/**
+ * PHA 4: Sau khi đã phân chia xong các buổi, tối ưu hóa trình tự giờ bên trong từng buổi
+ * bằng cách duyệt mọi hoán vị thứ tự các HĐ trong buổi để giảng viên ngồi chờ ít phút nhất.
+ */
+function optimizeIntraSessionOrdering(scheduleList, recomputeTimeAndPlace) {
+    let bestSchedule = scheduleList.map(it => ({ ...it }));
+    let bestCost = calculateGlobalScheduleCost(bestSchedule);
+
+    // Lấy danh sách các cụm (Ngày + Buổi + Phòng)
+    const bucketKeys = [...new Set(bestSchedule.map(it => `${it.dateVN}__${it.sessionCode}__${it.place}`))];
+
+    let changed = true;
+    let passes = 0;
+    while (changed && passes < 5) {
+        changed = false;
+        passes++;
+
+        for (const bKey of bucketKeys) {
+            const indices = [];
+            const flexItems = [];
+            bestSchedule.forEach((it, idx) => {
+                if (`${it.dateVN}__${it.sessionCode}__${it.place}` === bKey) {
+                    if (!it.isPreFixed && !(it.hd.parsedTime && !recomputeTimeAndPlace)) {
+                        indices.push(idx);
+                        flexItems.push(it);
+                    }
+                }
+            });
+
+            if (flexItems.length <= 1) continue;
+
+            const perms = generatePermutations(flexItems);
+            for (const perm of perms) {
+                const candidate = bestSchedule.map(it => ({ ...it }));
+                indices.forEach((targetIdx, pIdx) => {
+                    candidate[targetIdx] = { ...perm[pIdx] };
+                });
+
+                const reflowed = reflowTimesInBuckets(candidate, recomputeTimeAndPlace);
+                if (!isValidFullSchedule(reflowed)) continue;
+
+                const cost = calculateGlobalScheduleCost(reflowed);
+                if (cost < bestCost) {
+                    bestSchedule = reflowed;
+                    bestCost = cost;
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    return bestSchedule;
+}
+
+/**
+ * Thuật toán lập lịch 4 pha tối ưu toàn diện:
+ * - Pha 1: Gom cụm theo Buổi & Phòng để mỗi GV đi ít buổi nhất (không ép đủ chỉ tiêu buổi).
+ * - Pha 2: Relocate (nhấc HĐ sang buổi khác để triệt tiêu buổi đi chấm lẻ của GV).
+ * - Pha 3: 2-Opt Swap (hoán đổi cặp HĐ giữa các buổi/phòng).
+ * - Pha 4: Intra-Session Permutation (sắp xếp lại thứ tự giờ trong từng buổi để GV chờ ít nhất).
  */
 export function computeOptimalDefenseSequence({
     dateSessionRules = [],
@@ -411,7 +509,7 @@ export function computeOptimalDefenseSequence({
     const unscheduled = [];
     const isOverlap = (s1, e1, s2, e2) => Math.max(s1, s2) < Math.min(e1, e2);
 
-    // PHA 1: Xếp khởi tạo có xét thưởng gom buổi & nối tiếp liền mạch
+    // PHA 1: Xếp khởi tạo gom cụm theo Buổi & Phòng của GV (không ép đủ chỉ tiêu buổi)
     const evaluateCandidate = (hd, dateVN, sessionCode, place) => {
         const sCfg = SESSION_CONFIG[sessionCode];
         if (!sCfg) return null;
@@ -472,21 +570,21 @@ export function computeOptimalDefenseSequence({
             const sameSessionItems = sameDayItems.filter(item => item.sessionCode === sessionCode);
 
             if (sameSessionItems.length > 0) {
-                penalty -= 150;
-                if (sameSessionItems.some(item => item.place === place)) penalty -= 100;
+                penalty -= 1000;
+                if (sameSessionItems.some(item => item.place === place)) penalty -= 500;
                 if (sameSessionItems.some(item => item.endMins === chosenStart || item.startMins === chosenEnd)) {
-                    penalty -= 40;
+                    penalty -= 150;
                 }
             } else if (sameDayItems.length > 0) {
-                penalty += sameDayItems.some(item => item.place === place) ? 20 : 80;
+                penalty += sameDayItems.some(item => item.place === place) ? 600 : 1200;
             } else {
-                penalty += 50;
+                penalty += 800;
             }
         });
 
-        penalty += allDates.indexOf(dateVN) * 4;
-        penalty += sCfg.order * 2;
-        if (roomBookings.length === 0) penalty += 10;
+        penalty += allDates.indexOf(dateVN) * 5;
+        penalty += sCfg.order * 3;
+        if (roomBookings.length === 0) penalty += 20;
 
         return {
             hd,
@@ -523,14 +621,54 @@ export function computeOptimalDefenseSequence({
         else unscheduled.push(hd);
     });
 
-    // PHA 2: Tối ưu hóa hoán đổi cục bộ (2-Opt Local Search Swap)
+    // PHA 2 & PHA 3: Tối ưu toàn cục kết hợp RELOCATE (xóa buổi lẻ) + 2-OPT SWAP (hoán đổi cặp HĐ)
     let improved = true;
     let guardIter = 0;
-    while (improved && guardIter < 60) {
+    while (improved && guardIter < 80) {
         improved = false;
         guardIter++;
         const currentCost = calculateGlobalScheduleCost(scheduled);
 
+        // PHA 2: RELOCATE
+        for (let i = 0; i < scheduled.length; i++) {
+            const item = scheduled[i];
+            if (item.isPreFixed) continue;
+            if (item.hd.parsedTime && !recomputeTimeAndPlace) continue;
+
+            const allowedDates = item.hd.lockedDate ? [item.hd.lockedDate] : allDates;
+            const allowedPlaces = (item.hd.mergedPlace && !recomputeTimeAndPlace) ? [item.hd.mergedPlace] : allPlaces;
+
+            for (const d of allowedDates) {
+                const configuredSessionsForDay = Array.from(allowedSessionsByDate.get(d) || ['SANG', 'CHIEU', 'TOI']);
+                const allowedSessions = item.hd.lockedSession ? [item.hd.lockedSession] : configuredSessionsForDay;
+
+                for (const sCode of allowedSessions) {
+                    for (const p of allowedPlaces) {
+                        if (d === item.dateVN && sCode === item.sessionCode && p === item.place) continue;
+
+                        const candidateList = scheduled.map((it, idx) =>
+                            idx === i ? { ...it, dateVN: d, sessionCode: sCode, place: p } : { ...it }
+                        );
+
+                        const reflowed = reflowTimesInBuckets(candidateList, recomputeTimeAndPlace);
+                        if (!isValidFullSchedule(reflowed)) continue;
+
+                        const newCost = calculateGlobalScheduleCost(reflowed);
+                        if (newCost < currentCost) {
+                            scheduled = reflowed;
+                            improved = true;
+                            break;
+                        }
+                    }
+                    if (improved) break;
+                }
+                if (improved) break;
+            }
+            if (improved) break;
+        }
+        if (improved) continue;
+
+        // PHA 3: 2-OPT SWAP
         for (let i = 0; i < scheduled.length; i++) {
             for (let j = i + 1; j < scheduled.length; j++) {
                 const itemA = scheduled[i];
@@ -546,19 +684,15 @@ export function computeOptimalDefenseSequence({
 
                 const allowedSessB = allowedSessionsByDate.get(itemB.dateVN);
                 const allowedSessA = allowedSessionsByDate.get(itemA.dateVN);
-                if (!itemA.hd.lockedSession && allowedSessB && !allowedSessB.has(itemB.sessionCode)) continue;
-                if (!itemB.hd.lockedSession && allowedSessA && !allowedSessA.has(itemA.sessionCode)) continue;
+                if (!itemA.hd.lockedSession && allowedSessB && !allowedSessB.has(itemA.sessionCode)) continue;
+                if (!itemB.hd.lockedSession && allowedSessA && !allowedSessA.has(itemB.sessionCode)) continue;
 
                 if (itemA.hd.mergedPlace && !recomputeTimeAndPlace && itemA.hd.mergedPlace !== itemB.place) continue;
                 if (itemB.hd.mergedPlace && !recomputeTimeAndPlace && itemB.hd.mergedPlace !== itemA.place) continue;
 
                 const candidateList = scheduled.map((it, idx) => {
-                    if (idx === i) {
-                        return { ...it, dateVN: itemB.dateVN, sessionCode: itemB.sessionCode, place: itemB.place };
-                    }
-                    if (idx === j) {
-                        return { ...it, dateVN: itemA.dateVN, sessionCode: itemA.sessionCode, place: itemA.place };
-                    }
+                    if (idx === i) return { ...it, dateVN: itemB.dateVN, sessionCode: itemB.sessionCode, place: itemB.place };
+                    if (idx === j) return { ...it, dateVN: itemA.dateVN, sessionCode: itemA.sessionCode, place: itemA.place };
                     return { ...it };
                 });
 
@@ -580,6 +714,10 @@ export function computeOptimalDefenseSequence({
         }
     }
 
+    // PHA 4: Sau khi đã chốt nhóm Hội đồng theo từng buổi, sắp xếp lại thứ tự giờ bên trong mỗi buổi
+    // bằng cách duyệt mọi hoán vị để giảm thời gian ngồi chờ của từng giảng viên xuống mức thấp nhất!
+    scheduled = optimizeIntraSessionOrdering(scheduled, recomputeTimeAndPlace);
+
     // Sắp xếp kết quả cuối cùng theo Ngày -> Buổi -> Địa điểm -> Giờ bắt đầu
     scheduled.sort((a, b) => {
         const dDiff = dateSortKey(a.dateVN).localeCompare(dateSortKey(b.dateVN));
@@ -591,7 +729,7 @@ export function computeOptimalDefenseSequence({
         return a.startMins - b.startMins;
     });
 
-    // Thống kê di chuyển & định mức của từng Giảng viên
+    // Thống kê di chuyển, số buổi đi chấm, thời gian ngồi chờ & định mức của từng Giảng viên
     const teacherStatsMap = new Map();
     scheduled.forEach(item => {
         item.hd.teachers.forEach(t => {
@@ -619,6 +757,7 @@ export function computeOptimalDefenseSequence({
             else if (item.sessionCode === 'TOI') dRec.toiSV += item.hd.svCount;
 
             dRec.slots.push({
+                sessionCode: item.sessionCode,
                 startMins: item.startMins,
                 endMins: item.endMins,
                 place: item.place,
@@ -631,6 +770,7 @@ export function computeOptimalDefenseSequence({
 
     let totalStaySameRoom = 0;
     let totalSwitchRoom = 0;
+    let totalIdleMinsAll = 0;
     const teacherSummaryRows = [];
 
     teacherStatsMap.forEach(rec => {
@@ -640,6 +780,8 @@ export function computeOptimalDefenseSequence({
         sortedDates.forEach(dRec => {
             dRec.slots.sort((a, b) => a.startMins - b.startMins);
             let daySwitches = 0;
+            let dayIdleMins = 0;
+
             for (let i = 1; i < dRec.slots.length; i++) {
                 if (dRec.slots[i].place === dRec.slots[i - 1].place) {
                     totalStaySameRoom++;
@@ -647,7 +789,16 @@ export function computeOptimalDefenseSequence({
                     totalSwitchRoom++;
                     daySwitches++;
                 }
+                // Tính phút ngồi chờ nếu 2 ca nằm trong cùng 1 buổi
+                if (dRec.slots[i].sessionCode === dRec.slots[i - 1].sessionCode) {
+                    const gap = dRec.slots[i].startMins - dRec.slots[i - 1].endMins;
+                    if (gap > 0) {
+                        dayIdleMins += gap;
+                        totalIdleMinsAll += gap;
+                    }
+                }
             }
+
             const timelineText = dRec.slots
                 .map(s => `${minsToHHMM(s.startMins)}-${minsToHHMM(s.endMins)} [${s.place}] (${s.soHD} - ${s.role}, ${s.svCount} SV)`)
                 .join('\n');
@@ -662,6 +813,7 @@ export function computeOptimalDefenseSequence({
                 toiSV: dRec.toiSV,
                 tongSV: dRec.sangSV + dRec.chieuSV + dRec.toiSV,
                 daySwitches,
+                dayIdleMins,
                 timelineText
             });
         });
@@ -680,6 +832,7 @@ export function computeOptimalDefenseSequence({
         unscheduled,
         totalStaySameRoom,
         totalSwitchRoom,
+        totalIdleMinsAll,
         teacherSummaryRows
     };
 }
@@ -725,7 +878,7 @@ export async function exportOptimalSequenceExcel(result) {
     ws1.getRow(2).height = 26;
 
     ws1.mergeCells('A3:K3');
-    ws1.getCell('A3').value = `Quy tắc: Sáng 07:00 (≤8 SV) • Chiều 13:00 (≤8 SV) • Tối 17:30 (≤6 SV) • Thời lượng tối thiểu 30 phút/SV • Giữ cố định vị trí thành viên HĐ`;
+    ws1.getCell('A3').value = `Quy tắc: Sáng 07:00 (≤8 SV) • Chiều 13:00 (≤8 SV) • Tối 17:30 (≤6 SV) • Tối thiểu 30 phút/SV • Tối ưu ít buổi & ít thời gian chờ`;
     ws1.getCell('A3').font = { name: 'Times New Roman', size: 10, italic: true };
     ws1.getCell('A3').alignment = { horizontal: 'center', vertical: 'middle' };
 
@@ -822,7 +975,7 @@ export async function exportOptimalSequenceExcel(result) {
         rIdx += 1;
         ws1.mergeCells(`A${rIdx}:K${rIdx}`);
         const warnCell = ws1.getCell(`A${rIdx}`);
-        warnCell.value = `⚠️ LƯU Ý: Còn ${result.unscheduled.length} Hội đồng chưa đủ quỹ phòng/ngày hoặc vượt định mức ca chấm: ${result.unscheduled.map(h => h.soHD).join(', ')}`;
+        warnCell.value = `⚠️ LƯU Ý: Còn ${result.unscheduled.length} Hội đồng chưa đủ quỹ phòng/ngày hoặc vượt trần định mức: ${result.unscheduled.map(h => h.soHD).join(', ')}`;
         warnCell.font = { name: 'Times New Roman', size: 10, bold: true, color: { argb: 'FFC00000' } };
     }
 
@@ -840,10 +993,10 @@ export async function exportOptimalSequenceExcel(result) {
         { width: 38 }
     ];
 
-    // SHEET 2: THỐNG KÊ CA CHẤM & DI CHUYỂN CỦA GIẢNG VIÊN
+    // SHEET 2: THỐNG KÊ CA CHẤM, DI CHUYỂN & THỜI GIAN CHỜ CỦA GIẢNG VIÊN
     const ws2 = workbook.addWorksheet('Thong_Ke_Di_Chuyen_GV', { views: [{ showGridLines: true }] });
-    ws2.mergeCells('A1:J1');
-    ws2.getCell('A1').value = 'BẢNG TỔNG HỢP SỐ CA CHẤM & LƯỢT DI CHUYỂN PHÒNG CỦA GIẢNG VIÊN';
+    ws2.mergeCells('A1:K1');
+    ws2.getCell('A1').value = 'BẢNG TỔNG HỢP SỐ CA CHẤM, LƯỢT ĐỔI PHÒNG & THỜI GIAN CHỜ CỦA GIẢNG VIÊN';
     ws2.getCell('A1').font = { name: 'Times New Roman', size: 12, bold: true };
     ws2.getCell('A1').alignment = { horizontal: 'center', vertical: 'middle' };
     ws2.getRow(1).height = 24;
@@ -851,7 +1004,7 @@ export async function exportOptimalSequenceExcel(result) {
     const headers2 = [
         'STT', 'MÃ GV', 'HỌ VÀ TÊN GIẢNG VIÊN', 'NGÀY CHẤM',
         'CA SÁNG\n(≤8)', 'CA CHIỀU\n(≤8)', 'CA TỐI\n(≤6)', 'TỔNG NGÀY\n(≤22)',
-        'SỐ LƯỢT\nĐỔI PHÒNG', 'CHI TIẾT TRÌNH TỰ CHẤM TRONG NGÀY'
+        'SỐ LƯỢT\nĐỔI PHÒNG', 'PHÚT NGỒI\nCHỜ TRONG BUỔI', 'CHI TIẾT TRÌNH TỰ CHẤM TRONG NGÀY'
     ];
     ws2.getRow(3).height = 30;
     headers2.forEach((h, i) => {
@@ -877,14 +1030,19 @@ export async function exportOptimalSequenceExcel(result) {
         ws2.getCell(`G${r}`).value = row.toiSV;
         ws2.getCell(`H${r}`).value = row.tongSV;
         ws2.getCell(`I${r}`).value = row.daySwitches;
-        ws2.getCell(`J${r}`).value = row.timelineText;
+        ws2.getCell(`J${r}`).value = row.dayIdleMins;
+        ws2.getCell(`K${r}`).value = row.timelineText;
 
-        for (let c = 1; c <= 10; c++) {
+        for (let c = 1; c <= 11; c++) {
             const cell = ws2.getCell(r, c);
-            cell.font = { name: 'Times New Roman', size: 10, bold: c === 8 || (c === 9 && row.daySwitches > 0) };
+            cell.font = {
+                name: 'Times New Roman',
+                size: 10,
+                bold: c === 8 || (c === 9 && row.daySwitches > 0) || (c === 10 && row.dayIdleMins > 0)
+            };
             cell.border = thinBorder;
             cell.alignment = {
-                horizontal: (c === 3 || c === 10) ? 'left' : 'center',
+                horizontal: (c === 3 || c === 11) ? 'left' : 'center',
                 vertical: 'middle',
                 wrapText: true
             };
@@ -901,6 +1059,7 @@ export async function exportOptimalSequenceExcel(result) {
         { width: 10 },
         { width: 11 },
         { width: 12 },
+        { width: 14 },
         { width: 52 }
     ];
 
@@ -948,7 +1107,6 @@ function appendDateSessionRow(tbodyEl, dateVN = '', sessions = ['SANG', 'CHIEU',
 function injectMenuItemIntoExportDropdown(onClickHandler) {
     if (document.getElementById('btn-export-optimal-sequence')) return true;
 
-    // 1. Tìm chính xác item "Xuất DS Hội đồng" hoặc "Xuất DS Phản biện" trong bất kỳ container menu nào
     const candidates = Array.from(document.querySelectorAll('.dropdown-menu a, .dropdown-menu button, .dropdown-item, [role="menu"] a, [role="menu"] button'));
     const refItem = candidates.find(el => {
         const txt = (el.textContent || '').trim();
@@ -963,7 +1121,7 @@ function injectMenuItemIntoExportDropdown(onClickHandler) {
         actionBtn.id = 'btn-export-optimal-sequence';
         actionBtn.className = refItem.className || 'dropdown-item';
         actionBtn.innerHTML = '🪄 Xuất Trình tự Bảo vệ (Tối ưu)';
-        actionBtn.title = 'Tác vụ độc lập: Cấu hình Ngày/Buổi chấm & xuất file Excel Trình tự bảo vệ tối ưu ít di chuyển nhất';
+        actionBtn.title = 'Tác vụ độc lập: Cấu hình Ngày/Buổi chấm & xuất file Excel Trình tự bảo vệ tối ưu ít buổi, ít chờ nhất';
         actionBtn.addEventListener('click', onClickHandler);
 
         const parentLi = refItem.closest('li');
@@ -977,7 +1135,6 @@ function injectMenuItemIntoExportDropdown(onClickHandler) {
         return true;
     }
 
-    // 2. Nếu chưa thấy item con, tìm nút cha "Xuất Hồ sơ & Thống kê" để lấy .dropdown-menu đi kèm
     const toggleBtn = Array.from(document.querySelectorAll('button, a.btn')).find(btn =>
         /xuất\s*hồ\s*sơ/i.test((btn.textContent || '').trim())
     );
@@ -1010,20 +1167,19 @@ function injectMenuItemIntoExportDropdown(onClickHandler) {
  * Khởi tạo mục chọn độc lập nằm bên trong menu "Xuất Hồ sơ & Thống kê"
  */
 export function initHoidongAutoScheduler() {
-    // Tạo Modal cấu hình Ngày - Buổi chấm từng ngày & Địa điểm
     if (!document.getElementById('modalOptimalSequence')) {
         const modalHtml = `
             <div class="modal fade" id="modalOptimalSequence" tabindex="-1" aria-hidden="true">
                 <div class="modal-dialog modal-lg modal-dialog-scrollable">
                     <div class="modal-content">
                         <div class="modal-header bg-primary text-white py-2">
-                            <h6 class="modal-title fw-bold mb-0">🪄 XUẤT TRÌNH TỰ BẢO VỆ TỐI ƯU (ÍT DI CHUYỂN NHẤT)</h6>
+                            <h6 class="modal-title fw-bold mb-0">🪄 XUẤT TRÌNH TỰ BẢO VỆ TỐI ƯU (ÍT BUỔI & ÍT CHỜ NHẤT)</h6>
                             <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Đóng"></button>
                         </div>
                         <div class="modal-body small">
                             <div class="alert alert-info py-2 px-3 mb-2">
-                                <strong>Quy tắc khung giờ & định mức:</strong> Sáng <code>07:00</code> (≤8 SV) • Chiều <code>13:00</code> (≤8 SV) • Tối <code>17:30</code> (≤6 SV) • Tối thiểu <code>30 phút/SV</code>.
-                                Các Hội đồng đã có sẵn <strong>Ngày</strong> và/hoặc <strong>Buổi</strong> sẽ được giữ nguyên.
+                                <strong>Quy tắc khung giờ & trần định mức:</strong> Sáng <code>07:00</code> (≤8 SV) • Chiều <code>13:00</code> (≤8 SV) • Tối <code>17:30</code> (≤6 SV) • Tối thiểu <code>30 phút/SV</code>.
+                                Không ép đủ chỉ tiêu từng buổi; ưu tiên tối đa để mỗi GV đi <strong>ít buổi nhất</strong> và <strong>ít ngồi chờ giữa các ca nhất</strong>.
                             </div>
 
                             <div class="row g-3">
@@ -1122,7 +1278,6 @@ export function initHoidongAutoScheduler() {
         }
     };
 
-    // Thử gắn ngay lập tức; nếu menu "Xuất Hồ sơ & Thống kê" được nạp động về sau thì dùng MutationObserver tự gắn ngay khi nó xuất hiện
     if (!injectMenuItemIntoExportDropdown(openModalHandler)) {
         const observer = new MutationObserver(() => {
             if (injectMenuItemIntoExportDropdown(openModalHandler)) {
@@ -1171,13 +1326,13 @@ export function initHoidongAutoScheduler() {
         }
 
         const warnText = res.unscheduled.length > 0
-            ? `<div class="text-danger fw-semibold mt-1">⚠️ Còn ${res.unscheduled.length} HĐ chưa đủ quỹ phòng/buổi hoặc vượt định mức GV: ${escapeHtml(res.unscheduled.map(h => h.soHD).join(', '))}</div>`
+            ? `<div class="text-danger fw-semibold mt-1">⚠️ Còn ${res.unscheduled.length} HĐ chưa đủ quỹ phòng/buổi hoặc vượt trần định mức: ${escapeHtml(res.unscheduled.map(h => h.soHD).join(', '))}</div>`
             : '';
 
         statusBox.className = `alert alert-${res.unscheduled.length > 0 ? 'warning' : 'success'} py-2 px-3 mt-2 mb-0 small`;
         statusBox.innerHTML = `
             <div class="fw-bold">✅ Đã xuất file <code>Trinh_Tu_Bao_Ve_Toi_Uu.xlsx</code> (${res.scheduled.length}/${res.totalHDs} Hội đồng)!</div>
-            <div class="mt-1">• Số lượt GV ngồi cố định 1 phòng qua nhiều ca: <strong class="text-success">${res.totalStaySameRoom} lượt</strong> | Số lượt GV đổi phòng trong ngày: <strong>${res.totalSwitchRoom} lượt</strong></div>
+            <div class="mt-1">• GV ngồi cố định 1 phòng: <strong class="text-success">${res.totalStaySameRoom} lượt</strong> | Đổi phòng: <strong>${res.totalSwitchRoom} lượt</strong> | Tổng phút chờ giữa ca trong buổi: <strong>${res.totalIdleMinsAll} phút</strong></div>
             ${warnText}
         `;
 
