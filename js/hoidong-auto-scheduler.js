@@ -1,9 +1,10 @@
 // js/hoidong-auto-scheduler.js
 // Tác vụ độc lập: Xuất file Excel Trình tự bảo vệ tối ưu ít di chuyển nhất.
-// - Nút nằm cùng nhóm với Xuất Danh sách HĐ, Xuất Danh sách Phản biện, Xuất Bảng điểm.
+// - Nút nằm bên trong menu "Xuất Hồ sơ & Thống kê" (cùng cấp với Xuất Danh sách HĐ, Xuất Danh sách Phản biện...).
 // - Cho phép cấu hình Buổi chấm (Sáng / Chiều / Tối) riêng biệt cho từng Ngày bảo vệ.
 // - Khung giờ chuẩn: Sáng 07:00 (<=8 SV), Chiều 13:00 (<=8 SV), Tối 17:30 (<=6 SV), Ngày <= 22 SV.
 // - Thời lượng tối thiểu 30 phút/SV; giữ nguyên Ngày và Buổi đã có sẵn của Hội đồng.
+// - Gộp Phòng và Cơ sở thành 1 cột Địa điểm duy nhất trong file báo cáo.
 
 const SESSION_CONFIG = {
     SANG:  { code: 'SANG',  label: 'Sáng',  startMins: 7 * 60,       endMins: 11 * 60 + 30, maxSV: 8, order: 1 },
@@ -371,7 +372,6 @@ export function computeOptimalDefenseSequence({
 
         let bestPlan = null;
         for (const d of allowedDates) {
-            // Lấy danh sách buổi được phép của ngày d; nếu HĐ đã khóa cứng buổi riêng thì tôn trọng buổi đó
             const configuredSessionsForDay = Array.from(allowedSessionsByDate.get(d) || ['SANG', 'CHIEU', 'TOI']);
             const allowedSessions = hd.lockedSession
                 ? [hd.lockedSession]
@@ -719,25 +719,37 @@ export async function exportOptimalSequenceExcel(result) {
 }
 
 /**
- * Tìm đúng nhóm nút xuất file (Xuất DS Hội đồng, Xuất DS Phản biện, Xuất Bảng điểm...)
- * để đặt nút Xuất Trình tự Bảo vệ nằm cùng cấp
+ * Tìm đúng mục "Xuất Danh sách Hội đồng" bên trong menu xổ xuống "Xuất Hồ sơ & Thống kê"
  */
-function findExportButtonGroupContainer() {
-    const allButtons = Array.from(document.querySelectorAll('button, a.btn'));
-    const exportKeywords = [
+function findExportMenuAnchor() {
+    // 1. Ưu tiên tìm các item nằm trong .dropdown-menu (menu của nút "Xuất Hồ sơ & Thống kê")
+    const menuItems = Array.from(document.querySelectorAll('.dropdown-menu .dropdown-item, .dropdown-menu button, .dropdown-menu a'));
+    const targetKeywords = [
         /xuất\s*(ds|danh\s*sách)\s*hội\s*đồng/i,
         /xuất\s*(ds|danh\s*sách)\s*phản\s*biện/i,
         /xuất\s*bảng\s*điểm/i
     ];
 
-    const matchedBtn = allButtons.find(btn => {
-        // Bỏ qua các nút nằm bên trong từng thẻ box-hoidong
-        if (btn.closest('.box-hoidong')) return false;
-        const txt = (btn.textContent || '').trim();
-        return exportKeywords.some(rx => rx.test(txt));
+    const matchedInDropdown = menuItems.find(el => {
+        const txt = (el.textContent || '').trim();
+        return targetKeywords.some(rx => rx.test(txt));
     });
+    if (matchedInDropdown) {
+        return { mode: 'DROPDOWN_ITEM', anchorEl: matchedInDropdown };
+    }
 
-    return matchedBtn || null;
+    // 2. Nếu chưa tìm thấy item con, tìm chính nút toggle "Xuất Hồ sơ & Thống kê" để lấy .dropdown-menu của nó
+    const allBtns = Array.from(document.querySelectorAll('button, a.btn'));
+    const toggleBtn = allBtns.find(btn => /xuất\s*hồ\s*sơ/i.test((btn.textContent || '').trim()));
+    if (toggleBtn) {
+        const dropdownWrapper = toggleBtn.closest('.dropdown, .btn-group, .dropup') || toggleBtn.parentElement;
+        const menuEl = dropdownWrapper?.querySelector('.dropdown-menu');
+        if (menuEl) {
+            return { mode: 'DROPDOWN_MENU', anchorEl: menuEl };
+        }
+    }
+
+    return null;
 }
 
 /**
@@ -773,34 +785,60 @@ function appendDateSessionRow(tbodyEl, dateVN = '', sessions = ['SANG', 'CHIEU',
 }
 
 /**
- * Khởi tạo nút độc lập nằm cùng nhóm với Xuất Danh sách HĐ, Xuất Danh sách Phản biện...
+ * Khởi tạo mục chọn độc lập nằm bên trong menu "Xuất Hồ sơ & Thống kê"
+ * (cùng cấp với Xuất Danh sách HĐ, Xuất Danh sách Phản biện...)
  */
 export function initHoidongAutoScheduler() {
     if (document.getElementById('btn-export-optimal-sequence')) return;
 
-    const refBtn = findExportButtonGroupContainer();
-    const actionBtn = document.createElement('button');
-    actionBtn.type = 'button';
-    actionBtn.id = 'btn-export-optimal-sequence';
+    const found = findExportMenuAnchor();
+    let actionBtn = null;
 
-    if (refBtn) {
-        // Kế thừa class bố cục/kích thước từ nút cùng nhóm (VD: btn-sm, w-100, py-2...)
-        const baseClasses = refBtn.className
-            .replace(/\bbtn-(primary|secondary|success|info|warning|danger|dark|light|outline-\w+)\b/g, '')
-            .trim();
-        actionBtn.className = `${baseClasses} btn-outline-primary fw-bold`.replace(/\s+/g, ' ');
+    if (found && found.mode === 'DROPDOWN_ITEM') {
+        const refEl = found.anchorEl;
+        const parentLi = refEl.closest('li');
+
+        actionBtn = document.createElement(refEl.tagName === 'A' ? 'a' : 'button');
+        if (actionBtn.tagName === 'BUTTON') actionBtn.type = 'button';
+        else actionBtn.href = '#';
+
+        actionBtn.id = 'btn-export-optimal-sequence';
+        actionBtn.className = refEl.className || 'dropdown-item fw-semibold text-primary';
+        actionBtn.innerHTML = '🪄 Xuất Trình tự Bảo vệ (Tối ưu di chuyển)';
+        actionBtn.title = 'Tác vụ độc lập: Cấu hình Ngày/Buổi chấm & xuất file Excel Trình tự bảo vệ tối ưu ít di chuyển nhất';
+
+        if (parentLi && parentLi.parentElement) {
+            const newLi = document.createElement('li');
+            newLi.appendChild(actionBtn);
+            parentLi.insertAdjacentElement('afterend', newLi);
+        } else {
+            refEl.insertAdjacentElement('afterend', actionBtn);
+        }
+    } else if (found && found.mode === 'DROPDOWN_MENU') {
+        const menuEl = found.anchorEl;
+        const isUl = menuEl.tagName === 'UL';
+
+        actionBtn = document.createElement('button');
+        actionBtn.type = 'button';
+        actionBtn.id = 'btn-export-optimal-sequence';
+        actionBtn.className = 'dropdown-item fw-semibold text-primary';
+        actionBtn.innerHTML = '🪄 Xuất Trình tự Bảo vệ (Tối ưu di chuyển)';
+
+        if (isUl) {
+            const li = document.createElement('li');
+            li.appendChild(actionBtn);
+            menuEl.appendChild(li);
+        } else {
+            menuEl.appendChild(actionBtn);
+        }
     } else {
+        // Dự phòng nếu partials chưa nạp xong
+        const fallbackTarget = document.querySelector('.card-footer') || document.body;
+        actionBtn = document.createElement('button');
+        actionBtn.type = 'button';
+        actionBtn.id = 'btn-export-optimal-sequence';
         actionBtn.className = 'btn btn-outline-primary btn-sm fw-bold';
-    }
-
-    actionBtn.innerHTML = '🪄 Xuất Trình tự Bảo vệ (Tối ưu)';
-    actionBtn.title = 'Tác vụ độc lập: Cấu hình Ngày/Buổi chấm & xuất file Excel Trình tự bảo vệ tối ưu ít di chuyển nhất';
-
-    if (refBtn && refBtn.parentElement) {
-        refBtn.insertAdjacentElement('afterend', actionBtn);
-    } else {
-        // Dự phòng nếu chưa render xong nhóm nút xuất file
-        const fallbackTarget = document.querySelector('#export-buttons-group, .export-actions, .card-footer') || document.body;
+        actionBtn.innerHTML = '🪄 Xuất Trình tự Bảo vệ (Tối ưu)';
         fallbackTarget.appendChild(actionBtn);
     }
 
@@ -885,18 +923,17 @@ export function initHoidongAutoScheduler() {
         appendDateSessionRow(tbodyDates, '', ['SANG', 'CHIEU', 'TOI']);
     });
 
-    actionBtn.addEventListener('click', () => {
+    actionBtn.addEventListener('click', (e) => {
+        e.preventDefault();
         const snapshot = readHoidongsSnapshotFromDOM();
         const foundDates = [...new Set(snapshot.map(h => h.lockedDate).filter(Boolean))].sort(
             (a, b) => dateSortKey(a).localeCompare(dateSortKey(b))
         );
         const foundPlaces = [...new Set(snapshot.map(h => h.mergedPlace).filter(Boolean))];
 
-        // Nếu bảng ngày đang trống, tự động nạp sẵn các ngày đã có trên Hội đồng (hoặc 1 dòng trống để chọn)
         if (tbodyDates && tbodyDates.children.length === 0) {
             if (foundDates.length > 0) {
                 foundDates.forEach(dVN => {
-                    // Nếu các HĐ trong ngày đó chỉ thuộc 1 số buổi nhất định thì gợi ý đúng các buổi đó
                     const sessionsInDay = [...new Set(
                         snapshot.filter(h => h.lockedDate === dVN && h.lockedSession).map(h => h.lockedSession)
                     )];
@@ -922,7 +959,6 @@ export function initHoidongAutoScheduler() {
     });
 
     btnRunExport?.addEventListener('click', async () => {
-        // Đọc danh sách Ngày & Buổi từng ngày từ bảng cấu hình
         const dateSessionRules = [];
         const rows = Array.from(tbodyDates?.querySelectorAll('tr') || []);
         rows.forEach(tr => {
