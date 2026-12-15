@@ -15,7 +15,7 @@
         getUploadedStudents: () => [],
         getHoidongStudentsWithGvpb: null,
         getSelectedKhoa: () => '',
-        getNganhCatalog: () => [], // Tùy chọn: danh mục ngành để map mã lớp -> tên ngành
+        getNganhCatalog: () => [],
         normalizeLecturerName: (name) => defaultNormalizeLecturer(name),
         normalizeStudentNameKey: (name) => defaultNormalizeStudentName(name),
         generatePhieuGvpbBlob: null,
@@ -38,7 +38,6 @@
             .replace(/oà/g, 'òa').replace(/oá/g, 'óa').replace(/oả/g, 'ỏa').replace(/oã/g, 'õa').replace(/oạ/g, 'ọa')
             .replace(/uỳ/g, 'ùy').replace(/uý/g, 'úy').replace(/uỷ/g, 'ủy').replace(/uỹ/g, 'ũy').replace(/uỵ/g, 'ụy');
 
-        // Xóa lặp toàn bộ tiền tố học hàm/học vị (kể cả viết dính "ts.nguyễn" hay sai dấu "th.s")
         const titleRegex = /^(giáo\s*sư|phó\s*giáo\s*sư|tiến\s*sĩ|thạc\s*sĩ|g\.?s|p\.?g\.?s|t\.?s|th\.?s|n\.?c\.?s|b\.?s|c\.?k\.?i{1,2}|k\.?s|c\.?n|g\.?v)[\s.\-\/]+/i;
         while (titleRegex.test(s)) {
             s = s.replace(titleRegex, '').trim();
@@ -112,9 +111,6 @@
         return String(str || '').normalize('NFC').toUpperCase().replace(/\s+/g, ' ').trim();
     }
 
-    /**
-     * Trích xuất mã ngành từ mã lớp (VD: "K27CTP" -> "CTP", "K28XDD2" -> "XDD")
-     */
     function extractMajorCodeFromClass(lop) {
         const clean = normalizeHeader(lop).replace(/^K\d{2}/, '');
         const match = clean.match(/^[A-ZÀ-Ỹ]{2,6}/);
@@ -200,7 +196,7 @@
     }
 
     /**
-     * Nguồn 1: Quét SV đã gán trong các Hội đồng hiện có
+     * Nguồn 1: Quét SV đã gán trong các Hội đồng hiện có (đã sửa selector khớp data-role="Phản biện")
      */
     async function extractStudentsFromExistingHoidongs() {
         if (typeof config.getHoidongStudentsWithGvpb === 'function') {
@@ -217,19 +213,35 @@
         } catch (e) { /* Bỏ qua nếu không tải được */ }
 
         const results = [];
-        document.querySelectorAll('.box-hoidong').forEach((box, idx) => {
-            const soHd = box.querySelector('input[data-field="soHD"], .hd-name, input')?.value?.trim() || `Hội đồng ${idx + 1}`;
-            const ngayBv = box.querySelector('input[data-field="ngay"], input[type="date"]')?.value?.trim() || '';
-            const phong = box.querySelector('input[data-field="phong"]')?.value?.trim() || '';
-            const coSo = box.querySelector('select[data-field="coSo"], input[data-field="coSo"]')?.value?.trim() || '';
+        document.querySelectorAll('#workspace-hd .box-hoidong, .box-hoidong').forEach((box, idx) => {
+            const titleEl = box.querySelector('.hd-title, input[data-field="soHD"], .hd-name, input');
+            const soHd = (titleEl?.value || titleEl?.textContent || `Hội đồng ${idx + 1}`).trim();
+            const ngayBv = box.querySelector('.hd-date, input[data-field="ngay"], input[type="date"]')?.value?.trim() || '';
+            const phong = box.querySelector('.hd-room, input[data-field="phong"]')?.value?.trim() || '';
+            const coSo = box.querySelector('.hd-location, select[data-field="coSo"], input[data-field="coSo"]')?.value?.trim() || '';
+
+            // Tìm đúng ô Phản biện: hỗ trợ cả tiếng Việt có dấu ("Phản biện") lẫn không dấu
+            let pbZone = box.querySelector('.dropzone-gv[data-role="Phản biện"], [data-role="Phản biện"], [data-role="phanbien"], .dropzone-pb, .slot-phanbien');
+            if (!pbZone) {
+                pbZone = Array.from(box.querySelectorAll('[data-role]')).find(el => {
+                    const roleNorm = (el.getAttribute('data-role') || '')
+                        .toLowerCase()
+                        .normalize('NFD')
+                        .replace(/[\u0300-\u036f]/g, '')
+                        .replace(/đ/g, 'd');
+                    return roleNorm.includes('phan bien') || roleNorm.includes('phanbien');
+                }) || null;
+            }
 
             let gvpbName = '';
-            const pbZone = box.querySelector('[data-role="phanbien"], .dropzone-pb, .slot-phanbien');
             if (pbZone) {
                 const card = pbZone.querySelector('.card-item');
                 if (card) {
                     gvpbName = (card.getAttribute('data-name') || card.querySelector('.fw-bold, strong')?.textContent || card.textContent || '')
-                        .replace(/\(Mã:.*?\)/gi, '').replace(/✕/g, '').trim();
+                        .replace(/\(Mã:.*?\)/gi, '')
+                        .replace(/Đại học Duy Tân\s*-\s*Mã:.*$/i, '')
+                        .replace(/✕/g, '')
+                        .trim();
                 }
             }
 
@@ -392,7 +404,7 @@
     }
 
     // =========================================================================
-    // GIAO DIỆN MODAL & SỰ KIỆN (TỐI ƯU UX GỌN GÀNG, KHÔNG RỚT DÒNG)
+    // GIAO DIỆN MODAL & SỰ KIỆN
     // =========================================================================
     function mountTriggerButton() {
         if (document.getElementById('btnOpenGvpbExportModal')) return true;
@@ -439,7 +451,6 @@
                             <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Đóng"></button>
                         </div>
                         <div class="modal-body p-2 p-md-3 bg-light">
-                            <!-- Thanh chuyển nhanh 3 nguồn dữ liệu (gọn 1 hàng) -->
                             <div class="bg-white p-2 rounded border shadow-sm mb-2">
                                 <div class="d-flex flex-wrap align-items-center justify-content-between gap-2">
                                     <div class="btn-group btn-group-sm flex-wrap" role="group">
@@ -469,7 +480,7 @@
                                     </div>
                                 </div>
 
-                                <!-- Panel riêng cho chế độ 2: Chọn từ DS Toàn trường lọc theo Ngành & Nhập tên GVPB -->
+                                <!-- Panel riêng cho chế độ 2 -->
                                 <div id="boxMasterSelectZone" class="row g-2 align-items-end mt-1 pt-2 border-top">
                                     <div class="col-md-4">
                                         <label class="form-label small fw-bold text-primary mb-1">1. Tên Giảng viên Phản biện (in lên phiếu):</label>
@@ -488,7 +499,7 @@
                                     </div>
                                 </div>
 
-                                <!-- Panel riêng cho chế độ 1: Lọc theo GVPB từ Hội đồng hiện có -->
+                                <!-- Panel riêng cho chế độ 1 -->
                                 <div id="boxHoidongFilterZone" class="d-none row g-2 align-items-end mt-1 pt-2 border-top">
                                     <div class="col-md-6">
                                         <label class="form-label small fw-bold text-muted mb-1">Lọc theo Giảng viên Phản biện trong Hội đồng:</label>
@@ -502,7 +513,7 @@
                                     </div>
                                 </div>
 
-                                <!-- Panel riêng cho chế độ 3: Upload File Danh sách Phản biện -->
+                                <!-- Panel riêng cho chế độ 3 -->
                                 <div id="boxUploadPhanBienZone" class="d-none mt-2 pt-2 border-top">
                                     <div class="row g-2 align-items-center">
                                         <div class="col-md-7">
@@ -522,10 +533,8 @@
                                 </div>
                             </div>
 
-                            <!-- Khung báo lỗi / nhắc nhở -->
                             <div id="gvpbExportAlert" class="alert alert-warning d-none border-2 shadow-sm py-2 px-3 mb-2 small"></div>
 
-                            <!-- Thanh chọn tất cả -->
                             <div class="d-flex justify-content-between align-items-center bg-white px-3 py-1 rounded border mb-2 small">
                                 <div class="form-check mb-0">
                                     <input class="form-check-input" type="checkbox" id="chkSelectAllGvpbSv">
@@ -538,7 +547,6 @@
                                 </div>
                             </div>
 
-                            <!-- Bảng danh sách sinh viên (tối ưu chiều cao hiển thị nhiều dòng) -->
                             <div class="table-responsive bg-white rounded border shadow-sm" style="max-height: 54vh;">
                                 <table class="table table-bordered table-hover table-sm align-middle mb-0 small">
                                     <thead class="table-dark sticky-top">
@@ -573,22 +581,27 @@
         if (!radioMaster || radioMaster.dataset.bound) return;
         radioMaster.dataset.bound = '1';
 
+        // Fix lỗi cảnh báo accessibility aria-hidden khi đóng Modal Bootstrap
+        const modalEl = document.getElementById('modalGvpbExport');
+        modalEl?.addEventListener('hide.bs.modal', () => {
+            if (document.activeElement && modalEl.contains(document.activeElement)) {
+                document.activeElement.blur();
+            }
+        });
+
         document.querySelectorAll('input[name="gvpbSourceMode"]').forEach(r => {
             r.addEventListener('change', () => {
                 if (r.checked) switchSourceMode(r.value);
             });
         });
 
-        // Sự kiện cho chế độ chọn từ DS Toàn trường
         document.getElementById('inputSelfGvpbName').addEventListener('input', renderTable);
         document.getElementById('filterMasterNganhSelect').addEventListener('change', renderTable);
         document.getElementById('searchMasterSvInput').addEventListener('input', renderTable);
 
-        // Sự kiện cho chế độ Hội đồng
         document.getElementById('filterGvpbSelect').addEventListener('change', renderTable);
         document.getElementById('searchGvpbSvInput').addEventListener('input', renderTable);
 
-        // Sự kiện Upload file Phản biện
         document.getElementById('btnDownloadSamplePbExcel').addEventListener('click', downloadSamplePhanBienTemplate);
         document.getElementById('btnValidateAndLoadPbFile').addEventListener('click', async () => {
             const file = document.getElementById('inputUploadPhanBienExcel').files?.[0];
@@ -620,7 +633,6 @@
             }
         });
 
-        // Chọn tất cả
         document.getElementById('chkSelectAllGvpbSv').addEventListener('change', function () {
             const checked = this.checked;
             document.querySelectorAll('#tbodyGvpbStudents .chk-gvpb-sv:not(:disabled)').forEach(cb => {
@@ -676,7 +688,6 @@
                     : list;
                 const workingList = filteredByKhoa.length > 0 ? filteredByKhoa : list;
 
-                // Đổ danh sách Ngành / Mã lớp & gom nhóm Giảng viên gợi ý (đã chuẩn hóa học vị)
                 const majorSet = new Set();
                 const lecturerMap = new Map();
                 workingList.forEach(sv => {
@@ -701,7 +712,6 @@
                     }).join('');
                 if (Array.from(majorSet).includes(prevNganh)) nganhSelect.value = prevNganh;
 
-                // Gợi ý danh sách giảng viên đã gom nhóm & sắp xếp theo Tên tiếng Việt
                 const dl = document.getElementById('datalistAllLecturers');
                 dl.innerHTML = Array.from(lecturerMap.values())
                     .sort(compareVietnameseLecturers)
@@ -748,7 +758,6 @@
         const hdStudents = await extractStudentsFromExistingHoidongs();
         document.getElementById('badgeCountHdSv').textContent = hdStudents.length;
 
-        // Mặc định thông minh: Có HĐ -> mở tab Hội đồng; Chưa có HĐ -> mở thẳng tab Chọn từ DS Toàn trường
         if (hdStudents.length > 0) {
             document.getElementById('radioGvpbFromHoidong').checked = true;
             await switchSourceMode('HOIDONG');
@@ -840,7 +849,7 @@
             group.students.forEach((sv, idx) => {
                 const isDisabled = !group.hasGvpb || sv.isConflict;
                 if (sv.isConflict && selectedMssvSet.has(sv.mssv)) {
-                    selectedMssvSet.delete(sv.mssv); // Tự bỏ chọn nếu phát hiện trùng GVHD
+                    selectedMssvSet.delete(sv.mssv);
                 }
                 const isChecked = !isDisabled && selectedMssvSet.has(sv.mssv);
                 const conflictBadge = sv.isConflict
@@ -926,7 +935,6 @@
     async function exportSelectedPhieuGvpb() {
         if (selectedMssvSet.size === 0) return;
 
-        // Kiểm tra bắt buộc tên GVPB nếu đang ở chế độ tự chọn từ DS Toàn trường
         let selfGvpbName = '';
         if (currentSourceMode === 'MASTER_SELECT') {
             selfGvpbName = document.getElementById('inputSelfGvpbName').value.trim();
