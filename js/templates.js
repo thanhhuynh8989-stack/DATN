@@ -99,3 +99,8 @@ export function resetAllScoringTemplates() {
     };
     return true;
 }
+
+// Đồng bộ tham chiếu ra global để các module độc lập có thể tra cứu trực tiếp
+if (typeof window !== 'undefined') {
+    window.appTemplates = templates;
+}
