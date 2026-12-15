@@ -2106,30 +2106,27 @@ document.addEventListener("DOMContentLoaded", async () => {
                     .trim()
                     .toLowerCase();
             },
-            generatePhieuGvpbBlob: async (sv, meta) => {
+           generatePhieuGvpbBlob: async (sv, meta) => {
                 let sourceLabel = '';
                 let arrayBuffer = null;
 
-                if (meta?.customTemplateBuffer) {
-                    arrayBuffer = meta.customTemplateBuffer;
-                    sourceLabel = 'meta.customTemplateBuffer (Từ GvpbExportModule)';
-                } else if (typeof customScoringTemplates !== 'undefined' && (customScoringTemplates.phieuGVPB || customScoringTemplates.phieuPB || customScoringTemplates['3_Phieu_PB'])) {
-                    arrayBuffer = customScoringTemplates.phieuGVPB || customScoringTemplates.phieuPB || customScoringTemplates['3_Phieu_PB'];
-                    sourceLabel = 'customScoringTemplates';
-                } else if (typeof loadedTemplates !== 'undefined' && (loadedTemplates.phieuGVPB || loadedTemplates.phieuPB || loadedTemplates['3_Phieu_PB'])) {
-                    arrayBuffer = loadedTemplates.phieuGVPB || loadedTemplates.phieuPB || loadedTemplates['3_Phieu_PB'];
-                    sourceLabel = 'loadedTemplates';
-                } else if (window.appTemplates && (window.appTemplates.phieuGVPB || window.appTemplates.phieuPB || window.appTemplates['3_Phieu_PB'])) {
-                    arrayBuffer = window.appTemplates.phieuGVPB || window.appTemplates.phieuPB || window.appTemplates['3_Phieu_PB'];
-                    sourceLabel = 'window.appTemplates';
+                if (templates && templates.phieuGVPB) {
+                    // Luôn lấy bản mới nhất trong module templates.js (bao gồm cả mẫu user vừa cập nhật trong phiên & mẫu Admin)
+                    arrayBuffer = templates.phieuGVPB.slice(0);
+                    sourceLabel = templates.modifiedFlags?.phieuGVPB
+                        ? '✅ MẪU USER VỪA CẬP NHẬT TRONG PHIÊN (templates.phieuGVPB)'
+                        : '✅ MẪU CHUẨN TRONG MODULE TEMPLATES (Admin / Server)';
+                } else if (meta?.customTemplateBuffer) {
+                    arrayBuffer = meta.customTemplateBuffer.slice(0);
+                    sourceLabel = '✅ meta.customTemplateBuffer';
                 } else {
                     const res = await fetch('templates/3_Phieu_GVPB.docx');
                     if (!res.ok) throw new Error('Không tìm thấy file mẫu templates/3_Phieu_GVPB.docx');
                     arrayBuffer = await res.arrayBuffer();
-                    sourceLabel = '⚠️ FILE MẪU MẶC ĐỊNH TRÊN SERVER (templates/3_Phieu_GVPB.docx)';
+                    sourceLabel = '⚠️ FALLBACK TỪ SERVER (templates/3_Phieu_GVPB.docx)';
                 }
 
-                console.log(`📄 [Xuất Phiếu GVPB] SV: ${sv.mssv} | Nguồn mẫu sử dụng: ${sourceLabel} | Dung lượng: ${arrayBuffer?.byteLength || 0} bytes`);
+                console.log(`📄 [Xuất Phiếu GVPB] SV: ${sv.mssv} | Nguồn: ${sourceLabel} | Dung lượng: ${arrayBuffer?.byteLength || 0} bytes`);
 
                 const zip = new PizZip(arrayBuffer);
                 const doc = new window.docxtemplater(zip, {
