@@ -82,21 +82,35 @@ export function updateScoringTemplate(key, arrayBuffer) {
 }
 
 // Khôi phục toàn bộ 3 mẫu phiếu chấm về đúng nguyên bản ban đầu của phiên
-export function resetAllScoringTemplates() {
-    if (templates.originalPhieuGVHD) {
-        templates.phieuGVHD = templates.originalPhieuGVHD.slice(0);
-    }
-    if (templates.originalPhieuGVPB) {
-        templates.phieuGVPB = templates.originalPhieuGVPB.slice(0);
-    }
-    if (templates.originalPhieuHD) {
-        templates.phieuHD = templates.originalPhieuHD.slice(0);
-    }
+// Khôi phục toàn bộ mẫu phiếu chấm về đúng nguyên bản ban đầu của hệ thống / Admin
+export async function resetAllScoringTemplates() {
+    // 1. Khôi phục tức thì từ bản sao RAM
+    if (templates.originalPhieuGVHD) templates.phieuGVHD = templates.originalPhieuGVHD.slice(0);
+    if (templates.originalPhieuGVPB) templates.phieuGVPB = templates.originalPhieuGVPB.slice(0);
+    if (templates.originalPhieuHD) templates.phieuHD = templates.originalPhieuHD.slice(0);
+
     templates.modifiedFlags = {
         phieuGVHD: false,
         phieuGVPB: false,
         phieuHD: false
     };
+
+    // 2. Xóa sạch các thẻ <input type="file"> trong modal tải mẫu để tránh tự nạp lại khi lưu
+    const modal = document.getElementById('modalUploadScoringTemplates');
+    if (modal) {
+        modal.querySelectorAll('input[type="file"]').forEach(inp => {
+            inp.value = '';
+        });
+    }
+
+    // 3. Tải lại từ nguồn chuẩn (Admin / Server) để đảm bảo buffer sạch 100%
+    try {
+        await loadTemplatesSilently();
+    } catch (e) {
+        console.warn('⚠️ Không thể tải lại từ server, giữ bản sao original trong RAM:', e);
+    }
+
+    console.log('🔄 [Module Templates] Đã khôi phục toàn bộ mẫu về nguyên bản gốc!');
     return true;
 }
 
