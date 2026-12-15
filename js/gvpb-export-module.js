@@ -198,6 +198,71 @@
     /**
      * Nguồn 1: Quét SV đã gán trong các Hội đồng hiện có (đã sửa selector khớp data-role="Phản biện")
      */
+    /**
+     * Trích xuất tên Giảng viên Phản biện từ 1 hộp Hội đồng (.box-hoidong)
+     * Đã kiểm chứng trên DOM thực tế: [data-role="Phản biện"] nằm trên nút "+ Gán",
+     * còn thẻ giảng viên nằm trong khối cha bao quanh nhãn "Phản biện:".
+     */
+    function extractGvpbNameFromBox(box) {
+        const cleanLecturerText = (raw) => {
+            return String(raw || '')
+                .split('\n')
+                .map(s => s.trim())
+                .filter(s =>
+                    s &&
+                    !/^(chủ tịch|phản biện|thư ký)\s*:?$/i.test(s) &&
+                    !/^\+\s*gán$/i.test(s) &&
+                    !/^(đại học|trường\s*đh|khoa\s|bộ\s*môn|mã\s*:)/i.test(s)
+                )[0] || '';
+        };
+
+        // Cách 1 (Chính xác nhất theo DOM thực tế): Tìm nhãn "Phản biện:" và đi lên khối cha chứa thẻ giảng viên
+        const labelEl = Array.from(box.querySelectorAll('span, label, div, strong, b, p')).find(el => {
+            if (el.children.length > 0) return false;
+            return /^phản\s*biện\s*:?$/i.test((el.textContent || '').trim());
+        });
+
+        if (labelEl) {
+            let container = labelEl.parentElement;
+            for (let depth = 0; depth < 4 && container && container !== box; depth++) {
+                // Nếu khối cha đã chứa cả "Chủ tịch:" hoặc "Thư ký:" thì dừng lại để tránh lấy nhầm người
+                const fullText = container.innerText || container.textContent || '';
+                if (/chủ\s*tịch\s*:/i.test(fullText) || /thư\s*ký\s*:/i.test(fullText)) {
+                    break;
+                }
+
+                const card = container.querySelector('.card-item, [data-name]');
+                if (card && !card.matches('button')) {
+                    const name = card.getAttribute('data-name') || cleanLecturerText(card.innerText || card.textContent);
+                    if (name) return name;
+                }
+
+                const extracted = cleanLecturerText(fullText);
+                if (extracted) return extracted;
+
+                container = container.parentElement;
+            }
+        }
+
+        // Cách 2: Tìm từ nút [data-role="Phản biện"] đi ngược lên khối bao quanh riêng vai trò Phản biện
+        const roleBtn = box.querySelector('[data-role="Phản biện"], [data-role="phanbien"]');
+        if (roleBtn) {
+            let container = roleBtn.parentElement;
+            for (let depth = 0; depth < 3 && container && container !== box; depth++) {
+                const fullText = container.innerText || container.textContent || '';
+                if (/chủ\s*tịch\s*:/i.test(fullText) || /thư\s*ký\s*:/i.test(fullText)) break;
+                const extracted = cleanLecturerText(fullText);
+                if (extracted) return extracted;
+                container = container.parentElement;
+            }
+        }
+
+        return '';
+    }
+
+    /**
+     * Nguồn 1: Quét SV và Giảng viên Phản biện trực tiếp từ các Hội đồng đang hiển thị trong #workspace-hd
+     */
     async function extractStudentsFromExistingHoidongs() {
         const customMap = new Map();
         if (typeof config.getHoidongStudentsWithGvpb === 'function') {
@@ -219,37 +284,20 @@
         } catch (e) { /* Bỏ qua nếu không tải được */ }
 
         const results = [];
-        document.querySelectorAll('#workspace-hd .box-hoidong, .box-hoidong').forEach((box, idx) => {
+        // Ưu tiên lấy đúng các box nằm trong khu vực làm việc chính #workspace-hd (tránh quét nhầm box ẩn ở modal khác)
+        let boxes = Array.from(document.querySelectorAll('#workspace-hd .box-hoidong'));
+        if (boxes.length === 0) {
+            boxes = Array.from(document.querySelectorAll('.box-hoidong')).filter(b => b.offsetParent !== null);
+        }
+
+        boxes.forEach((box, idx) => {
             const titleEl = box.querySelector('.hd-title, input[data-field="soHD"], .hd-name, input');
             const soHd = (titleEl?.value || titleEl?.textContent || `Hội đồng ${idx + 1}`).trim();
             const ngayBv = box.querySelector('.hd-date, input[data-field="ngay"], input[type="date"]')?.value?.trim() || '';
             const phong = box.querySelector('.hd-room, input[data-field="phong"]')?.value?.trim() || '';
             const coSo = box.querySelector('.hd-location, select[data-field="coSo"], input[data-field="coSo"]')?.value?.trim() || '';
 
-            // Quét đúng ô Phản biện trên DOM của từng hộp Hội đồng
-            let pbZone = box.querySelector('.dropzone-gv[data-role="Phản biện"], [data-role="Phản biện"], [data-role="phanbien"], .dropzone-pb, .slot-phanbien');
-            if (!pbZone) {
-                pbZone = Array.from(box.querySelectorAll('[data-role]')).find(el => {
-                    const roleNorm = (el.getAttribute('data-role') || '')
-                        .toLowerCase()
-                        .normalize('NFD')
-                        .replace(/[\u0300-\u036f]/g, '')
-                        .replace(/đ/g, 'd');
-                    return roleNorm.includes('phan bien') || roleNorm.includes('phanbien');
-                }) || null;
-            }
-
-            let domGvpbName = '';
-            if (pbZone) {
-                const card = pbZone.querySelector('.card-item');
-                if (card) {
-                    domGvpbName = (card.getAttribute('data-name') || card.querySelector('.fw-bold, strong')?.textContent || card.textContent || '')
-                        .replace(/\(Mã:.*?\)/gi, '')
-                        .replace(/Đại học Duy Tân\s*-\s*Mã:.*$/i, '')
-                        .replace(/✕/g, '')
-                        .trim();
-                }
-            }
+            const domGvpbName = extractGvpbNameFromBox(box);
 
             box.querySelectorAll('.dropzone-sv .card-item').forEach(svEl => {
                 const mssvAttr = svEl.getAttribute('data-id') || svEl.getAttribute('data-mssv') || '';
@@ -261,7 +309,6 @@
                 const up = uploadedMap.get(mssv) || {};
                 const ms = masterMap.get(mssv) || {};
 
-                // Ưu tiên tên GVPB đọc trực tiếp từ DOM Hội đồng, nếu trống mới lấy từ callback
                 const gvpbName = (domGvpbName || cu.gvpb || up.gvpb || '').trim();
                 const hoTen = (cu.hoTen || up.hoTen || up.hoTenSV || svEl.getAttribute('data-name') || ms.hoTen || '').trim();
                 const lop = (cu.lop || up.lop || svEl.getAttribute('data-lop') || ms.lop || '').trim();
@@ -285,7 +332,6 @@
             });
         });
 
-        // Fallback nếu DOM không có box-hoidong nào nhưng callback có dữ liệu
         if (results.length === 0 && customMap.size > 0) {
             return Array.from(customMap.values());
         }
