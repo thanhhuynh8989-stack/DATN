@@ -998,6 +998,92 @@
         XLSX.writeFile(wb, 'Danh_Sach_SV_Theo_GVPB.xlsx');
     }
 
+    /**
+     * Chuẩn hóa dữ liệu mẫu (ArrayBuffer, TypedArray, Blob, Base64) về ArrayBuffer
+     */
+    async function normalizeToArrayBuffer(data) {
+        if (!data) return null;
+        if (data instanceof ArrayBuffer) return data;
+        if (ArrayBuffer.isView(data)) {
+            return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+        }
+        if (data instanceof Blob) return await data.arrayBuffer();
+        if (data.buffer instanceof ArrayBuffer) return data.buffer;
+        if (data.data) return await normalizeToArrayBuffer(data.data);
+        if (typeof data === 'string') {
+            const b64 = data.includes('base64,') ? data.split('base64,')[1] : data;
+            const bin = atob(b64);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            return bytes.buffer;
+        }
+        return null;
+    }
+
+    /**
+     * Tự động dò tìm mẫu 3_Phieu_PB / 3_Phieu_GVPB người dùng đã cập nhật trong phiên làm việc hiện tại
+     */
+    async function resolveSessionCustomPbTemplateBuffer() {
+        const candidateKeys = [
+            '3_Phieu_PB', '3_Phieu_PB.docx',
+            '3_Phieu_GVPB', '3_Phieu_GVPB.docx',
+            'phieuPB', 'phieuGVPB', 'template_3'
+        ];
+
+        const storages = [
+            window.customScoringTemplates,
+            window.uploadedScoringTemplates,
+            window.sessionScoringTemplates,
+            window.appState?.customTemplates,
+            window.currentSession?.templates
+        ].filter(Boolean);
+
+        // 1. Quét trong các biến RAM của phiên làm việc
+        for (const store of storages) {
+            if (store instanceof Map) {
+                for (const [k, val] of store.entries()) {
+                    if (/3_phieu_(gv)?pb/i.test(String(k)) && val) {
+                        return await normalizeToArrayBuffer(val);
+                    }
+                }
+            } else if (typeof store === 'object') {
+                for (const key of Object.keys(store)) {
+                    if (/3_phieu_(gv)?pb/i.test(key) && store[key]) {
+                        return await normalizeToArrayBuffer(store[key]);
+                    }
+                }
+            }
+        }
+
+        // 2. Quét trực tiếp trong input file của modal #modalUploadScoringTemplates
+        const uploadModal = document.getElementById('modalUploadScoringTemplates');
+        if (uploadModal) {
+            const fileInputs = Array.from(uploadModal.querySelectorAll('input[type="file"]'));
+            for (const inp of fileInputs) {
+                const f = inp.files?.[0];
+                const fieldMeta = `${inp.id} ${inp.name} ${inp.dataset.templateKey || ''}`;
+                if (f && (/3_phieu_(gv)?pb/i.test(f.name) || /pb|phan.?bien/i.test(fieldMeta))) {
+                    return await f.arrayBuffer();
+                }
+            }
+        }
+
+        // 3. Quét trong sessionStorage / localStorage nếu phiên lưu mẫu dạng Base64
+        for (const webStore of [sessionStorage, localStorage]) {
+            try {
+                for (let i = 0; i < webStore.length; i++) {
+                    const k = webStore.key(i) || '';
+                    if (/3_phieu_(gv)?pb/i.test(k) || candidateKeys.includes(k)) {
+                        const raw = webStore.getItem(k);
+                        if (raw) return await normalizeToArrayBuffer(raw);
+                    }
+                }
+            } catch (e) { /* Bỏ qua lỗi quyền truy cập storage */ }
+        }
+
+        return null;
+    }
+
     async function exportSelectedPhieuGvpb() {
         if (selectedMssvSet.size === 0) return;
 
@@ -1024,7 +1110,11 @@
                 gvpb: currentSourceMode === 'MASTER_SELECT' ? selfGvpbName : sv.gvpb
             }));
 
-        const meta = config.getSessionMeta();
+        const customTemplateBuffer = await resolveSessionCustomPbTemplateBuffer();
+        const meta = {
+            ...(config.getSessionMeta() || {}),
+            customTemplateBuffer
+        };
 
         if (selectedStudents.length === 1) {
             const sv = selectedStudents[0];
