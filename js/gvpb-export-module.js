@@ -199,9 +199,15 @@
      * Nguồn 1: Quét SV đã gán trong các Hội đồng hiện có (đã sửa selector khớp data-role="Phản biện")
      */
     async function extractStudentsFromExistingHoidongs() {
+        const customMap = new Map();
         if (typeof config.getHoidongStudentsWithGvpb === 'function') {
             const customList = config.getHoidongStudentsWithGvpb();
-            if (Array.isArray(customList) && customList.length > 0) return customList;
+            if (Array.isArray(customList)) {
+                customList.forEach(item => {
+                    const id = String(item.mssv || item.maSV || '').trim();
+                    if (id) customMap.set(id, item);
+                });
+            }
         }
 
         const uploadedPool = config.getUploadedStudents() || [];
@@ -220,7 +226,7 @@
             const phong = box.querySelector('.hd-room, input[data-field="phong"]')?.value?.trim() || '';
             const coSo = box.querySelector('.hd-location, select[data-field="coSo"], input[data-field="coSo"]')?.value?.trim() || '';
 
-            // Tìm đúng ô Phản biện: hỗ trợ cả tiếng Việt có dấu ("Phản biện") lẫn không dấu
+            // Quét đúng ô Phản biện trên DOM của từng hộp Hội đồng
             let pbZone = box.querySelector('.dropzone-gv[data-role="Phản biện"], [data-role="Phản biện"], [data-role="phanbien"], .dropzone-pb, .slot-phanbien');
             if (!pbZone) {
                 pbZone = Array.from(box.querySelectorAll('[data-role]')).find(el => {
@@ -233,11 +239,11 @@
                 }) || null;
             }
 
-            let gvpbName = '';
+            let domGvpbName = '';
             if (pbZone) {
                 const card = pbZone.querySelector('.card-item');
                 if (card) {
-                    gvpbName = (card.getAttribute('data-name') || card.querySelector('.fw-bold, strong')?.textContent || card.textContent || '')
+                    domGvpbName = (card.getAttribute('data-name') || card.querySelector('.fw-bold, strong')?.textContent || card.textContent || '')
                         .replace(/\(Mã:.*?\)/gi, '')
                         .replace(/Đại học Duy Tân\s*-\s*Mã:.*$/i, '')
                         .replace(/✕/g, '')
@@ -251,24 +257,38 @@
                 const mssv = String(mssvMatch).trim();
                 if (!mssv) return;
 
+                const cu = customMap.get(mssv) || {};
                 const up = uploadedMap.get(mssv) || {};
                 const ms = masterMap.get(mssv) || {};
 
-                const hoTen = (up.hoTen || up.hoTenSV || svEl.getAttribute('data-name') || ms.hoTen || '').trim();
-                const lop = (up.lop || svEl.getAttribute('data-lop') || ms.lop || '').trim();
-                const deTai = (up.deTai || up.tenDeTai || svEl.getAttribute('data-detai') || ms.deTai || '').trim();
-                const gvhd = (up.gvhd || svEl.getAttribute('data-gvhd') || ms.gvhd || '').trim();
+                // Ưu tiên tên GVPB đọc trực tiếp từ DOM Hội đồng, nếu trống mới lấy từ callback
+                const gvpbName = (domGvpbName || cu.gvpb || up.gvpb || '').trim();
+                const hoTen = (cu.hoTen || up.hoTen || up.hoTenSV || svEl.getAttribute('data-name') || ms.hoTen || '').trim();
+                const lop = (cu.lop || up.lop || svEl.getAttribute('data-lop') || ms.lop || '').trim();
+                const deTai = (cu.deTai || up.deTai || up.tenDeTai || svEl.getAttribute('data-detai') || ms.deTai || '').trim();
+                const gvhd = (cu.gvhd || up.gvhd || svEl.getAttribute('data-gvhd') || ms.gvhd || '').trim();
 
                 results.push({
-                    mssv, hoTen, lop,
-                    nganh: up.nganh || ms.nganh || '',
-                    deTai, gvhd,
+                    mssv,
+                    hoTen,
+                    lop,
+                    nganh: cu.nganh || up.nganh || ms.nganh || '',
+                    deTai,
+                    gvhd,
                     gvpb: gvpbName,
-                    hoiDong: soHd, ngayBaoVe: ngayBv, phong, coSo,
+                    hoiDong: soHd || cu.hoiDong || '',
+                    ngayBaoVe: ngayBv || cu.ngayBaoVe || '',
+                    phong: phong || cu.phong || '',
+                    coSo: coSo || cu.coSo || '',
                     isConflict: Boolean(gvpbName && gvhd && (defaultNormalizeLecturer(gvpbName) === defaultNormalizeLecturer(gvhd)))
                 });
             });
         });
+
+        // Fallback nếu DOM không có box-hoidong nào nhưng callback có dữ liệu
+        if (results.length === 0 && customMap.size > 0) {
+            return Array.from(customMap.values());
+        }
 
         return results;
     }
