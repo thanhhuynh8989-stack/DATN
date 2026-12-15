@@ -2107,32 +2107,29 @@ document.addEventListener("DOMContentLoaded", async () => {
                     .toLowerCase();
             },
             generatePhieuGvpbBlob: async (sv, meta) => {
-                let arrayBuffer =
-                    meta?.customTemplateBuffer ||
-                    (typeof customScoringTemplates !== 'undefined' && (
-                        customScoringTemplates.phieuGVPB ||
-                        customScoringTemplates.phieuPB ||
-                        customScoringTemplates['3_Phieu_GVPB'] ||
-                        customScoringTemplates['3_Phieu_PB']
-                    )) ||
-                    (typeof loadedTemplates !== 'undefined' && (
-                        loadedTemplates.phieuGVPB ||
-                        loadedTemplates.phieuPB ||
-                        loadedTemplates['3_Phieu_GVPB'] ||
-                        loadedTemplates['3_Phieu_PB']
-                    )) ||
-                    (window.appTemplates && (
-                        window.appTemplates.phieuGVPB ||
-                        window.appTemplates.phieuPB ||
-                        window.appTemplates['3_Phieu_GVPB'] ||
-                        window.appTemplates['3_Phieu_PB']
-                    ));
+                let sourceLabel = '';
+                let arrayBuffer = null;
 
-                if (!arrayBuffer) {
+                if (meta?.customTemplateBuffer) {
+                    arrayBuffer = meta.customTemplateBuffer;
+                    sourceLabel = 'meta.customTemplateBuffer (Từ GvpbExportModule)';
+                } else if (typeof customScoringTemplates !== 'undefined' && (customScoringTemplates.phieuGVPB || customScoringTemplates.phieuPB || customScoringTemplates['3_Phieu_PB'])) {
+                    arrayBuffer = customScoringTemplates.phieuGVPB || customScoringTemplates.phieuPB || customScoringTemplates['3_Phieu_PB'];
+                    sourceLabel = 'customScoringTemplates';
+                } else if (typeof loadedTemplates !== 'undefined' && (loadedTemplates.phieuGVPB || loadedTemplates.phieuPB || loadedTemplates['3_Phieu_PB'])) {
+                    arrayBuffer = loadedTemplates.phieuGVPB || loadedTemplates.phieuPB || loadedTemplates['3_Phieu_PB'];
+                    sourceLabel = 'loadedTemplates';
+                } else if (window.appTemplates && (window.appTemplates.phieuGVPB || window.appTemplates.phieuPB || window.appTemplates['3_Phieu_PB'])) {
+                    arrayBuffer = window.appTemplates.phieuGVPB || window.appTemplates.phieuPB || window.appTemplates['3_Phieu_PB'];
+                    sourceLabel = 'window.appTemplates';
+                } else {
                     const res = await fetch('templates/3_Phieu_GVPB.docx');
                     if (!res.ok) throw new Error('Không tìm thấy file mẫu templates/3_Phieu_GVPB.docx');
                     arrayBuffer = await res.arrayBuffer();
+                    sourceLabel = '⚠️ FILE MẪU MẶC ĐỊNH TRÊN SERVER (templates/3_Phieu_GVPB.docx)';
                 }
+
+                console.log(`📄 [Xuất Phiếu GVPB] SV: ${sv.mssv} | Nguồn mẫu sử dụng: ${sourceLabel} | Dung lượng: ${arrayBuffer?.byteLength || 0} bytes`);
 
                 const zip = new PizZip(arrayBuffer);
                 const doc = new window.docxtemplater(zip, {
