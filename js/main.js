@@ -2108,9 +2108,25 @@ document.addEventListener("DOMContentLoaded", async () => {
             },
             generatePhieuGvpbBlob: async (sv, meta) => {
                 let arrayBuffer =
-                    (typeof customScoringTemplates !== 'undefined' && customScoringTemplates.phieuGVPB) ||
-                    (typeof loadedTemplates !== 'undefined' && loadedTemplates.phieuGVPB) ||
-                    (window.appTemplates && window.appTemplates.phieuGVPB);
+                    meta?.customTemplateBuffer ||
+                    (typeof customScoringTemplates !== 'undefined' && (
+                        customScoringTemplates.phieuGVPB ||
+                        customScoringTemplates.phieuPB ||
+                        customScoringTemplates['3_Phieu_GVPB'] ||
+                        customScoringTemplates['3_Phieu_PB']
+                    )) ||
+                    (typeof loadedTemplates !== 'undefined' && (
+                        loadedTemplates.phieuGVPB ||
+                        loadedTemplates.phieuPB ||
+                        loadedTemplates['3_Phieu_GVPB'] ||
+                        loadedTemplates['3_Phieu_PB']
+                    )) ||
+                    (window.appTemplates && (
+                        window.appTemplates.phieuGVPB ||
+                        window.appTemplates.phieuPB ||
+                        window.appTemplates['3_Phieu_GVPB'] ||
+                        window.appTemplates['3_Phieu_PB']
+                    ));
 
                 if (!arrayBuffer) {
                     const res = await fetch('templates/3_Phieu_GVPB.docx');
